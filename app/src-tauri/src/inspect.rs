@@ -1,0 +1,304 @@
+//! "What is this link?" — feeds the Download File Info dialog.
+
+use crate::jobs::{cookie_header_for, Manager, CHROME_UA};
+use anydl::{engine, media, resolve, scan};
+use reqwest::header::{HeaderMap, HeaderValue, COOKIE, REFERER};
+use serde::Serialize;
+use std::path::PathBuf;
+
+#[derive(Serialize, Default)]
+pub struct LinkInfo {
+    /// "file", "media", "playlist", "images", "files", "error"
+    pub kind: String,
+    pub url: String,
+    pub title: String,
+    /// Suggested file name (without folder).
+    pub filename: String,
+    pub size: Option<u64>,
+    pub resumable: bool,
+    pub category: String,
+    pub site: String,
+    pub thumbnail: Option<String>,
+    pub duration: Option<f64>,
+    pub qualities: Vec<media::Quality>,
+    pub audio_size: Option<u64>,
+    /// Playlist items.
+    pub entries: Vec<media::Entry>,
+    /// Images, or files found on a page.
+    pub files: Vec<FoundFile>,
+    /// Torrents: every file inside, and the saved .torrent.
+    pub torrent_files: Vec<anydl::torrent::TorrentFile>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct FoundFile {
+    pub url: String,
+    pub name: String,
+    pub category: String,
+}
+
+pub fn category_for(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "zip" | "rar" | "7z" | "gz" | "xz" | "tgz" | "bz2" | "tar" | "zst" | "iso" => "Compressed",
+        "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" | "pkg" | "deb" | "rpm" | "bat" => "Programs",
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "flv" | "wmv" | "ts" | "3gp" => "Video",
+        "mp3" | "m4a" | "flac" | "wav" | "ogg" | "opus" | "aac" | "wma" => "Music",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" | "odt" | "csv" => "Documents",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "svg" | "heic" => "Images",
+        _ => "General",
+    }
+}
+
+pub fn name_from_url(u: &str) -> String {
+    url::Url::parse(u)
+        .ok()
+        .and_then(|u| u.path_segments().and_then(|s| s.last().map(str::to_string)))
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_decode(&s))
+        .unwrap_or_else(|| "download".into())
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn site_of(u: &str) -> String {
+    url::Url::parse(u).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default()
+}
+
+pub fn headers_for(url: &str, referer: Option<&str>, cookies: Option<&PathBuf>) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    if let Some(r) = referer.and_then(|r| HeaderValue::from_str(r).ok()) {
+        h.insert(REFERER, r);
+    }
+    if let Some(c) = cookies.and_then(|p| cookie_header_for(p, url)) {
+        if let Ok(v) = HeaderValue::from_str(&c) {
+            h.insert(COOKIE, v);
+        }
+    }
+    h
+}
+
+fn media_info(m: media::MediaInfo) -> LinkInfo {
+    let ext = if m.kind == "audio" { "m4a" } else { "mp4" };
+    LinkInfo {
+        kind: if m.kind == "playlist" { "playlist".into() } else { "media".into() },
+        filename: format!("{}.{ext}", anydl::probe::sanitize_filename(&m.title)),
+        category: if m.kind == "audio" { "Music".into() } else { "Video".into() },
+        size: m.qualities.first().and_then(|q| q.size).or(m.audio_size),
+        resumable: true,
+        url: m.url,
+        title: m.title,
+        site: m.site,
+        thumbnail: m.thumbnail,
+        duration: m.duration,
+        qualities: m.qualities,
+        audio_size: m.audio_size,
+        entries: m.entries,
+        ..Default::default()
+    }
+}
+
+const HONEST_UA: &str = concat!("anydl/", env!("CARGO_PKG_VERSION"));
+
+fn file_info(info: anydl::probe::ProbeInfo, url: &str) -> LinkInfo {
+    LinkInfo {
+        kind: "file".into(),
+        // The link as given, not where it redirected: redirect targets
+        // expire, and the original also gives the mirror list.
+        url: info.origin.to_string(),
+        title: info.filename.clone(),
+        category: category_for(&info.filename).into(),
+        filename: info.filename,
+        size: info.total,
+        resumable: info.ranges,
+        site: site_of(url),
+        ..Default::default()
+    }
+}
+
+async fn torrent_info(m: &Manager, url: &str) -> LinkInfo {
+    let t = match m.torrents().await {
+        Ok(t) => t,
+        Err(e) => return err(url, format!("{e:#}")),
+    };
+    let i = match t.inspect(url).await {
+        Ok(i) => i,
+        Err(e) => return err(url, format!("{e:#}")),
+    };
+    // Keep the .torrent: later starts don't need peers to send the file list.
+    let dir = m.data_dir.join("torrents");
+    let _ = std::fs::create_dir_all(&dir);
+    let saved = dir.join(format!("{}.torrent", i.info_hash));
+    let source = std::fs::write(&saved, &i.torrent_bytes).ok().map(|_| saved.display().to_string());
+    // Sort it by its biggest file: a movie torrent goes to Video.
+    let main = i.files.iter().max_by_key(|f| f.size).map(|f| f.path.clone()).unwrap_or_default();
+    let category = category_for(&main);
+    LinkInfo {
+        kind: "torrent".into(),
+        url: url.into(),
+        filename: i.name.clone(),
+        title: i.name,
+        size: Some(i.total),
+        resumable: true,
+        category: if category == "General" { "General".into() } else { category.into() },
+        site: "BitTorrent".into(),
+        torrent_files: i.files,
+        source,
+        ..Default::default()
+    }
+}
+
+fn err(url: &str, e: impl std::fmt::Display) -> LinkInfo {
+    LinkInfo { kind: "error".into(), url: url.into(), error: Some(e.to_string()), ..Default::default() }
+}
+
+pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Option<&PathBuf>) -> LinkInfo {
+    let url = url.trim();
+    if anydl::torrent::is_torrent(url) {
+        return torrent_info(m, url).await;
+    }
+    let mo = media::MediaOpts { cookies: cookies.cloned(), ..Default::default() };
+
+    // Known video sites go straight to the media extractor.
+    if resolve::is_media_site(url) {
+        return match &m.tools {
+            Some(t) => match media::inspect(t, &mo, url).await {
+                Ok(info) => media_info(info),
+                Err(e) if media::is_no_media(&e) => images_or_files(m, &mo, url, referer, cookies).await,
+                Err(e) => err(url, short(&e)),
+            },
+            None => err(url, "yt-dlp not found in the tools folder"),
+        };
+    }
+
+    let headers = headers_for(url, referer, cookies);
+    // Two identities, like the command line: some servers send browsers a
+    // "your download starts in 5 seconds" page but a plain client the file;
+    // others only serve browsers. Prefer whichever gives a real file.
+    let mut kind = None;
+    let mut first_err = None;
+    for ua in [HONEST_UA, CHROME_UA] {
+        let Ok(c) = engine::make_client(ua, None) else { continue };
+        match resolve::resolve_with(&c, url, &headers).await {
+            Ok(k @ resolve::Kind::Direct(_)) => {
+                kind = Some(k);
+                break;
+            }
+            Ok(k) => {
+                kind.get_or_insert(k);
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    let Some(kind) = kind else {
+        return err(url, first_err.map(|e| short(&e)).unwrap_or_else(|| "couldn't open the link".into()));
+    };
+    // A link that names a file (setup.exe, x.zip) but got a web page: a
+    // download landing page. Find the same file on it and use that.
+    if let resolve::Kind::Page(_) = &kind {
+        let want = name_from_url(url);
+        if !matches!(category_for(&want), "General" | "Video" | "Music" | "Images") {
+            if let Ok(c) = engine::make_client(CHROME_UA, None) {
+                if let Ok(found) = scan::scan(&c, url).await {
+                    if let Some(f) = found.iter().find(|f| name_from_url(&f.url) == want) {
+                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_with(&c, &f.url, &headers).await {
+                            return file_info(info, url);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match kind {
+        resolve::Kind::Direct(info) => file_info(info, url),
+        resolve::Kind::Stream(_) | resolve::Kind::Page(_) => match &m.tools {
+            Some(t) => match media::inspect(t, &mo, url).await {
+                // yt-dlp's generic extractor accepts any direct link; an
+                // installer or archive is not a video.
+                Ok(info) if info.site == "Generic" && !matches!(category_for(&name_from_url(url)), "General" | "Video" | "Music") => {
+                    images_or_files(m, &mo, url, referer, cookies).await
+                }
+                Ok(info) => media_info(info),
+                Err(e) if media::is_no_media(&e) => images_or_files(m, &mo, url, referer, cookies).await,
+                Err(e) => err(url, short(&e)),
+            },
+            None => images_or_files(m, &mo, url, referer, cookies).await,
+        },
+        resolve::Kind::Torrent(_) | resolve::Kind::Magnet => torrent_info(m, url).await,
+    }
+}
+
+/// No video/audio: images (gallery-dl), then files linked from the page.
+async fn images_or_files(
+    m: &Manager,
+    mo: &media::MediaOpts,
+    url: &str,
+    referer: Option<&str>,
+    cookies: Option<&PathBuf>,
+) -> LinkInfo {
+    if let Some(t) = &m.tools {
+        let imgs = media::gallery_urls(t, mo, url).await;
+        if !imgs.is_empty() {
+            return LinkInfo {
+                kind: "images".into(),
+                url: url.into(),
+                title: format!("{} image(s) from {}", imgs.len(), site_of(url)),
+                category: "Images".into(),
+                site: site_of(url),
+                thumbnail: imgs.first().cloned(),
+                files: imgs
+                    .into_iter()
+                    .map(|u| FoundFile { name: name_from_url(&u), url: u, category: "Images".into() })
+                    .collect(),
+                ..Default::default()
+            };
+        }
+    }
+    let _ = (referer, cookies);
+    let client = match engine::make_client(CHROME_UA, None) {
+        Ok(c) => c,
+        Err(e) => return err(url, e),
+    };
+    match scan::scan(&client, url).await {
+        Ok(found) if !found.is_empty() => LinkInfo {
+            kind: "files".into(),
+            url: url.into(),
+            title: format!("{} file(s) on {}", found.len(), site_of(url)),
+            site: site_of(url),
+            files: found
+                .into_iter()
+                .map(|f| {
+                    let name = name_from_url(&f.url);
+                    FoundFile { category: category_for(&name).into(), name, url: f.url }
+                })
+                .collect(),
+            ..Default::default()
+        },
+        Ok(_) => err(url, "No video, audio, images or downloadable files found on this page."),
+        Err(e) => err(url, short(&e)),
+    }
+}
+
+fn short(e: &anyhow::Error) -> String {
+    format!("{e:#}").lines().take(2).collect::<Vec<_>>().join(" — ")
+}

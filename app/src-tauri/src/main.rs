@@ -1,0 +1,424 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! anydl desktop app: an IDM-style window over the anydl engine.
+
+mod assoc;
+mod bridge;
+mod grab;
+mod inspect;
+mod jobs;
+mod updater;
+
+use jobs::{Job, Kind, Manager, Settings, Status};
+use serde::Deserialize;
+use std::{path::PathBuf, sync::Arc};
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager as _, State, WindowEvent,
+};
+
+type M<'a> = State<'a, Arc<Manager>>;
+
+#[tauri::command]
+fn list_downloads(m: M) -> Vec<jobs::JobView> {
+    m.list()
+}
+
+#[tauri::command]
+fn get_settings(m: M) -> Settings {
+    m.settings()
+}
+
+#[tauri::command]
+fn save_settings(m: M, s: Settings) {
+    m.set_settings(s)
+}
+
+#[tauri::command]
+fn dir_for(m: M, category: String) -> String {
+    m.dir_for(&category).display().to_string()
+}
+
+#[tauri::command]
+fn tools_status(m: M) -> serde_json::Value {
+    serde_json::json!({ "ytdlp": m.tools.is_some() })
+}
+
+/// Look at a link before downloading. `token` carries the browser's cookies
+/// and Referer; `fallbacks` are media URLs the extension saw on the page.
+#[tauri::command]
+async fn inspect_link(app: tauri::AppHandle, m: M<'_>, url: String, token: Option<u64>, fallbacks: Option<Vec<String>>) -> Result<inspect::LinkInfo, String> {
+    let ext = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
+    let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
+    // Failed like an outdated yt-dlp fails: update it and look again.
+    if info.kind == "error" && info.error.as_deref().is_some_and(|e| e.contains("yt-dlp may be out of date")) && updater::update_after_error(&m, &app).await {
+        info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
+    }
+    if info.kind != "error" {
+        return Ok(info);
+    }
+    // The page itself didn't work: try the media the browser was playing.
+    let mut sniffed = fallbacks.unwrap_or_default();
+    sniffed.sort_by_key(|u| if u.contains(".m3u8") || u.contains(".mpd") { 0 } else { 1 });
+    for u in sniffed.iter().take(4) {
+        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref()).await;
+        if alt.kind != "error" {
+            return Ok(alt);
+        }
+    }
+    Ok(info)
+}
+
+#[derive(Deserialize)]
+struct AddReq {
+    url: String,
+    /// "file", "media", "images"; missing = work it out (batch paste).
+    kind: Option<Kind>,
+    name: Option<String>,
+    dir: Option<String>,
+    category: Option<String>,
+    quality: Option<u32>,
+    audio: Option<String>,
+    #[serde(default)]
+    start: bool,
+    token: Option<u64>,
+    site: Option<String>,
+    size: Option<u64>,
+    #[serde(default)]
+    resumable: bool,
+    description: Option<String>,
+    /// Torrents: picked file indexes and the saved .torrent.
+    files: Option<Vec<usize>>,
+    source: Option<String>,
+}
+
+fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) -> Job {
+    let ext = r.token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
+    let dir = r.dir.as_ref().filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| m.dir_for(&category));
+    let q = m.settings().default_quality;
+    Job {
+        id: 0,
+        url: r.url.clone(),
+        kind,
+        name: anydl::probe::sanitize_filename(&name),
+        dir,
+        path: None,
+        category,
+        size: r.size.unwrap_or(0),
+        done: 0,
+        status: Status::Queued,
+        error: None,
+        quality: r.quality.or((q > 0 && kind == Kind::Media && r.audio.is_none()).then_some(q)),
+        audio: r.audio.clone(),
+        site: r.site.clone().unwrap_or_default(),
+        description: r.description.clone().unwrap_or_default(),
+        referer: ext.referer,
+        cookies: ext.cookies,
+        added: 0,
+        finished: None,
+        resumable: r.resumable,
+        files: r.files.clone(),
+        source: r.source.as_ref().map(PathBuf::from),
+    }
+}
+
+#[tauri::command]
+async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
+    if let Some(kind) = req.kind {
+        let cat = req.category.clone().unwrap_or_else(|| "General".into());
+        let name = req.name.clone().unwrap_or_else(|| "download".into());
+        let job = new_job(&m, &req, kind, name, cat);
+        return Ok(vec![m.add(job, req.start)]);
+    }
+    // Batch paste: inspect, then add with sensible defaults.
+    let info = inspect::inspect(&m, &req.url, None, None).await;
+    let site = Some(info.site.clone()).filter(|s| !s.is_empty());
+    let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
+    let ids = match info.kind.as_str() {
+        "file" => vec![m.add(new_job(&m, &AddReq { url: info.url.clone(), ..r }, Kind::File, info.filename, info.category), r.start)],
+        "media" => vec![m.add(new_job(&m, &r, Kind::Media, info.filename, info.category), r.start)],
+        "playlist" => info
+            .entries
+            .iter()
+            .map(|e| {
+                let er = AddReq { url: e.url.clone(), site: r.site.clone(), dir: Some(m.dir_for("Video").join(anydl::probe::sanitize_filename(&info.title)).display().to_string()), ..AddReq::blank() };
+                m.add(new_job(&m, &er, Kind::Media, format!("{}.mp4", e.title), "Video".into()), r.start)
+            })
+            .collect(),
+        "images" => vec![m.add(new_job(&m, &r, Kind::Images, info.title, "Images".into()), r.start)],
+        "torrent" => vec![m.add(new_job(&m, &AddReq { source: info.source.clone(), ..r }, Kind::Torrent, info.title, info.category), r.start)],
+        _ => {
+            let mut j = new_job(&m, &r, Kind::File, r.url.rsplit('/').next().unwrap_or("link").to_string(), "General".into());
+            j.status = Status::Error;
+            j.error = info.error.or(Some("pick the files on this page with Add URL".into()));
+            let id = m.add(j, false);
+            m.fail(id, "nothing to download directly; open it with Add URL to choose files");
+            vec![id]
+        }
+    };
+    Ok(ids)
+}
+
+impl AddReq {
+    fn blank() -> AddReq {
+        AddReq {
+            url: String::new(),
+            kind: None,
+            name: None,
+            dir: None,
+            category: None,
+            quality: None,
+            audio: None,
+            start: true,
+            token: None,
+            site: None,
+            size: None,
+            resumable: false,
+            description: None,
+            files: None,
+            source: None,
+        }
+    }
+}
+
+#[tauri::command]
+fn pause(m: M, ids: Vec<u64>) {
+    m.pause(&ids)
+}
+#[tauri::command]
+fn resume(m: M, ids: Vec<u64>) {
+    m.resume(&ids)
+}
+#[tauri::command]
+fn stop_all(m: M) {
+    m.stop_all()
+}
+#[tauri::command]
+fn start_queue(m: M) {
+    m.start_queue()
+}
+#[tauri::command]
+fn stop_queue(m: M) {
+    m.stop_queue()
+}
+#[tauri::command]
+fn remove(m: M, ids: Vec<u64>, delete_files: bool) {
+    m.remove(&ids, delete_files)
+}
+#[tauri::command]
+fn remove_done(m: M) {
+    m.remove_done()
+}
+
+fn explorer(args: &[&std::ffi::OsStr]) {
+    let _ = std::process::Command::new("explorer.exe").args(args).spawn();
+}
+
+#[tauri::command]
+fn open_file(m: M, id: u64) {
+    if let Some(p) = m.get(id).and_then(|j| j.path) {
+        explorer(&[p.as_os_str()]);
+    }
+}
+
+#[tauri::command]
+fn open_folder(m: M, id: u64) {
+    let Some(j) = m.get(id) else { return };
+    match j.path.filter(|p| p.exists()) {
+        Some(p) if p.is_file() => {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(p.as_os_str());
+            explorer(&[&arg]);
+        }
+        Some(p) => explorer(&[p.as_os_str()]),
+        None => {
+            let _ = std::fs::create_dir_all(&j.dir);
+            explorer(&[j.dir.as_os_str()]);
+        }
+    }
+}
+
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |f| {
+        let _ = tx.send(f.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()));
+    });
+    rx.await.ok().flatten()
+}
+
+#[tauri::command]
+async fn pick_torrent(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().add_filter("Torrent files", &["torrent"]).pick_file(move |f| {
+        let _ = tx.send(f.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()));
+    });
+    rx.await.ok().flatten()
+}
+
+#[tauri::command]
+fn read_clipboard() -> String {
+    arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn ytdlp_status(m: M<'_>) -> Result<updater::State, String> {
+    let mut s = updater::state(&m);
+    if s.version.is_empty() {
+        if let Some(t) = &m.tools {
+            s.version = t.ytdlp_version().await.unwrap_or_default();
+        }
+    }
+    Ok(s)
+}
+
+#[tauri::command]
+async fn update_ytdlp(app: tauri::AppHandle, m: M<'_>) -> Result<updater::State, String> {
+    if m.media_running() {
+        return Err("A video download is running. Try again when it finishes.".into());
+    }
+    Ok(updater::update(&m, &app).await)
+}
+
+#[tauri::command]
+fn grab_start(app: tauri::AppHandle, req: grab::GrabReq) -> Result<(), String> {
+    grab::start(app, req)
+}
+
+#[tauri::command]
+fn grab_stop() {
+    grab::stop()
+}
+
+#[tauri::command]
+fn magnet_handler() -> Option<String> {
+    assoc::magnet_default()
+}
+
+#[tauri::command]
+fn open_default_apps() {
+    assoc::open_default_apps()
+}
+
+/// The magnet link or .torrent file Windows started us with (once).
+#[tauri::command]
+fn startup_link() -> Option<String> {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    assoc::link_in(&std::env::args().collect::<Vec<_>>())
+}
+
+#[tauri::command]
+fn quit(app: tauri::AppHandle, m: M) {
+    m.stop_all();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    app.exit(0);
+}
+
+fn main() {
+    tauri::Builder::default()
+        // Opening anydl again (or a magnet link while it runs) goes to this window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            bridge::show_main(app);
+            if let Some(url) = assoc::link_in(&args) {
+                use tauri::Emitter;
+                let _ = app.emit(
+                    "external-link",
+                    bridge::LinkEvent { token: None, url, page_url: None, title: None, filename: None, kind: "link".into(), sniffed: vec![] },
+                );
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("anydl-data"));
+            bridge::clean_old_cookies(&data_dir);
+            let mgr = Manager::new(app.handle().clone(), data_dir);
+            app.manage(mgr.clone());
+            tauri::async_runtime::spawn(mgr.clone().run());
+            tauri::async_runtime::spawn(bridge::serve(app.handle().clone(), mgr.clone()));
+            tauri::async_runtime::spawn(updater::run(mgr.clone(), app.handle().clone()));
+            bridge::watch_clipboard(app.handle().clone(), mgr.clone());
+            let autostart = mgr.settings().start_with_windows;
+            std::thread::spawn(move || {
+                assoc::register();
+                assoc::set_autostart(autostart);
+            });
+            // Started by Windows at sign-in: stay in the tray.
+            if !std::env::args().any(|a| a == "--tray") {
+                bridge::show_main(app.handle());
+            }
+
+            // Tray icon: click to show; menu to add from clipboard or quit.
+            let show = MenuItem::with_id(app, "show", "Open anydl", true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", "Stop all downloads", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &stop, &PredefinedMenuItem::separator(app)?, &quit])?;
+            let m2 = mgr.clone();
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().cloned().expect("icon"))
+                .tooltip("anydl")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app, e| match e.id.as_ref() {
+                    "show" => bridge::show_main(app),
+                    "stop" => m2.stop_all(),
+                    "quit" => {
+                        m2.stop_all();
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        app.exit(0)
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        bridge::show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                let to_tray = w.app_handle().state::<Arc<Manager>>().settings().close_to_tray;
+                if to_tray {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_downloads,
+            get_settings,
+            save_settings,
+            dir_for,
+            tools_status,
+            inspect_link,
+            pick_torrent,
+            add_download,
+            pause,
+            resume,
+            stop_all,
+            start_queue,
+            stop_queue,
+            remove,
+            remove_done,
+            open_file,
+            open_folder,
+            pick_folder,
+            read_clipboard,
+            startup_link,
+            magnet_handler,
+            ytdlp_status,
+            grab_start,
+            grab_stop,
+            update_ytdlp,
+            open_default_apps,
+            quit
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running anydl");
+}

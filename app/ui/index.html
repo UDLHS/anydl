@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>anydl Download Manager</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="menu" id="menu">
+  <div><span>Tasks</span><div class="drop">
+    <a data-act="add">Add new download…<kbd>Ctrl+N</kbd></a>
+    <a data-act="paste">Download links from clipboard<kbd>Ctrl+V</kbd></a>
+      <a data-act="torrent">Open .torrent file…<kbd>Ctrl+O</kbd></a>
+    <a data-act="grab">Site Grabber…<kbd>Ctrl+G</kbd></a>
+    <hr><a data-act="quit">Exit</a></div></div>
+  <div><span>File</span><div class="drop">
+    <a data-act="open">Open<kbd>Enter</kbd></a>
+    <a data-act="folder">Open folder</a>
+    <a data-act="copy">Copy link</a>
+    <hr><a data-act="delete">Delete<kbd>Del</kbd></a>
+    <a data-act="deletefile">Delete with file</a></div></div>
+  <div><span>Downloads</span><div class="drop">
+    <a data-act="resumeall">Resume all</a>
+    <a data-act="stopall">Stop all</a>
+    <a data-act="startq">Start queue</a>
+    <a data-act="stopq">Stop queue</a>
+    <hr><a data-act="deldone">Delete all completed</a>
+    <hr><a data-act="options">Options…</a></div></div>
+  <div><span>View</span><div class="drop">
+    <a data-act="dark">Dark theme</a>
+    <a data-act="side">Show/hide categories</a></div></div>
+  <div><span>Help</span><div class="drop">
+    <a data-act="ext">Browser extension…</a>
+    <a data-act="about">About anydl</a></div></div>
+</div>
+
+<div class="tools">
+  <button class="tb" data-act="add" title="Add a link (Ctrl+N)"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#2e9e4f"/><path d="M16 9v14M9 16h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>Add URL</button>
+  <button class="tb" id="bResume" data-act="resume" title="Resume"><svg viewBox="0 0 32 32"><rect x="3" y="3" width="26" height="26" rx="6" fill="#1f7ae0"/><path d="M12 9l11 7-11 7z" fill="#fff"/></svg>Resume</button>
+  <button class="tb" id="bStop" data-act="stop" title="Stop"><svg viewBox="0 0 32 32"><rect x="3" y="3" width="26" height="26" rx="6" fill="#d98a00"/><rect x="10" y="9" width="4" height="14" rx="1" fill="#fff"/><rect x="18" y="9" width="4" height="14" rx="1" fill="#fff"/></svg>Stop</button>
+  <button class="tb" data-act="stopall" title="Stop all"><svg viewBox="0 0 32 32"><rect x="6" y="1" width="23" height="23" rx="5" fill="#e3a63a"/><rect x="2" y="6" width="23" height="23" rx="5" fill="#d98a00"/><rect x="9" y="12" width="9" height="11" rx="1" fill="#fff"/></svg>Stop All</button>
+  <span class="sep"></span>
+  <button class="tb" id="bDel" data-act="delete" title="Delete (Del)"><svg viewBox="0 0 32 32"><path d="M8 10h16l-1.5 18h-13z" fill="#d64545"/><rect x="6" y="6" width="20" height="4" rx="1.5" fill="#b33636"/><rect x="13" y="3" width="6" height="4" rx="1" fill="#b33636"/></svg>Delete</button>
+  <button class="tb" data-act="deldone" title="Delete completed"><svg viewBox="0 0 32 32"><path d="M8 10h16l-1.5 18h-13z" fill="#8a94a3"/><rect x="6" y="6" width="20" height="4" rx="1.5" fill="#6b7482"/><path d="M11 19l4 4 7-8" stroke="#2e9e4f" stroke-width="3" fill="none" stroke-linecap="round"/></svg>Delete Done</button>
+  <span class="sep"></span>
+  <button class="tb hide-sm" data-act="options" title="Options"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="#6b7482"/><circle cx="16" cy="16" r="5" fill="#fff"/><g stroke="#6b7482" stroke-width="4"><path d="M16 1v5M16 26v5M1 16h5M26 16h5"/></g></svg>Options</button>
+  <button class="tb hide-sm" data-act="grab" title="Site Grabber (Ctrl+G)"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="none" stroke="#1f7ae0" stroke-width="2.5"/><path d="M4 16h24M16 4c-4 4-4 20 0 24M16 4c4 4 4 20 0 24" stroke="#1f7ae0" stroke-width="2" fill="none"/><circle cx="25" cy="25" r="6" fill="#2e9e4f"/><path d="M25 21.5v6M22.5 25l2.5 2.5 2.5-2.5" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>Grabber</button>
+  <button class="tb hide-sm" data-act="startq" title="Start queue"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="18" height="4" rx="2" fill="#2e9e4f"/><rect x="3" y="13" width="18" height="4" rx="2" fill="#2e9e4f"/><rect x="3" y="21" width="12" height="4" rx="2" fill="#2e9e4f"/><path d="M20 15l10 6-10 6z" fill="#1f7ae0"/></svg>Start Queue</button>
+  <button class="tb hide-sm" data-act="stopq" title="Stop queue"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="18" height="4" rx="2" fill="#8a94a3"/><rect x="3" y="13" width="18" height="4" rx="2" fill="#8a94a3"/><rect x="3" y="21" width="12" height="4" rx="2" fill="#8a94a3"/><rect x="19" y="16" width="11" height="11" rx="2" fill="#d98a00"/></svg>Stop Queue</button>
+  <div class="paste"><input id="pasteBox" placeholder="Paste any link (video, file, page)…" spellcheck="false"><button id="pasteGo">Download</button></div>
+</div>
+
+<div class="main">
+  <div class="side" id="side"></div>
+  <div class="list">
+    <div class="scroll" id="scroll">
+      <table>
+        <colgroup><col style="width:34%"><col style="width:9%"><col style="width:17%"><col style="width:9%"><col style="width:11%"><col class="hide-sm" style="width:12%"><col class="hide-sm" style="width:8%"></colgroup>
+        <thead><tr id="heads"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty" style="display:none"><b>No downloads here yet</b><br>Paste any link into the box above, press Ctrl+V anywhere,<br>or use the Download button on videos in your browser.</div>
+    </div>
+    <div class="status"><span>Downloads: <b id="sCount">0</b></span><span>Active: <b id="sActive">0</b></span><span>Total speed: <b id="sSpeed">0 B/s</b></span><span style="margin-left:auto" id="sTools"></span><span>Clipboard watcher: <b id="sClip">on</b></span></div>
+  </div>
+</div>
+
+<div class="dim" id="dim"></div>
+
+<!-- Add URL -->
+<div class="dlg" id="dAdd" style="width:480px">
+  <div class="dt"><span>Enter new address to download</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd">
+    <div class="row"><label>Address</label><input class="inp" id="addUrl" spellcheck="false"></div>
+    <div class="row muted" style="font-size:12px"><label></label>Any link works: files, videos, playlists, images, download pages.</div>
+  </div>
+  <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn pri" id="addOk">OK</button></div>
+</div>
+
+<!-- Download File Info -->
+<div class="dlg" id="dInfo" style="width:600px">
+  <div class="dt"><span>Download File Info</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd" id="infoBody"></div>
+  <div class="btns" id="infoBtns"><button class="btn" id="later">Download Later</button><button class="btn" data-close>Cancel</button><button class="btn pri" id="startDl">Start Download</button></div>
+</div>
+
+<!-- Download status -->
+<div class="dlg" id="dProg" style="width:540px">
+  <div class="dt"><span id="pTitle"></span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="tabs"><span class="on">Download status</span></div>
+  <div class="bd">
+    <div class="row"><label></label><div class="v muted" id="pUrl"></div></div>
+    <div class="row"><label>Status</label><div class="v" id="pStatus"></div></div>
+    <div class="row"><label>File size</label><div class="v" id="pSize"></div></div>
+    <div class="row"><label>Downloaded</label><div class="v" id="pDone"></div></div>
+    <div class="row"><label>Transfer rate</label><div class="v" id="pRate"></div></div>
+    <div class="row"><label>Time left</label><div class="v" id="pEta"></div></div>
+    <div class="row"><label>Resume</label><div class="v" id="pResume"></div></div>
+    <div class="row"><label>Save to</label><div class="v" id="pPath"></div></div>
+    <div class="big"><i id="pBar"></i></div>
+    <div id="details">
+      <div class="muted" id="pSegLabel" style="font-size:12px;margin:2px 0 4px">Start positions and download progress by connections</div>
+      <div class="segs" id="pSegs"></div>
+      <svg class="graph" id="pGraph" viewBox="0 0 400 46" preserveAspectRatio="none" style="margin-top:8px"></svg>
+      <div class="conn" style="margin-top:8px"><table><thead><tr><th style="width:44px">N.</th><th style="width:150px">Downloaded</th><th id="pConnInfo">Info</th></tr></thead><tbody id="pConn"></tbody></table></div>
+    </div>
+  </div>
+  <div class="btns"><button class="btn" id="pDetails">&lt;&lt; Hide details</button><span style="flex:1"></span><button class="btn" id="pOpen" style="display:none">Open</button><button class="btn" id="pFolder" style="display:none">Open folder</button><button class="btn" id="pPause">Pause</button><button class="btn" data-close>Close</button></div>
+</div>
+
+<!-- Site Grabber -->
+<div class="dlg" id="dGrab" style="width:640px">
+  <div class="dt"><span>Site Grabber</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd" id="gForm">
+    <div class="row"><label>Start page</label><input class="inp" id="gStart" spellcheck="false" placeholder="https://example.com/lectures/"></div>
+    <div class="row"><label>Follow links</label><select class="inp" id="gDepth" style="flex:0 0 230px">
+      <option value="0">No, only this page</option><option value="1" selected>1 level deep</option><option value="2">2 levels deep</option><option value="3">3 levels deep</option><option value="5">5 levels deep</option></select>
+      <span class="muted">how far from the start page</span></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="gSite" checked> Stay on this site</label></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="gFolder"> Only pages under the start page's folder</label></div>
+    <div class="row" style="align-items:flex-start"><label>File types</label><div class="chips" id="gTypes"></div></div>
+    <div class="row"><label>Also</label><input class="inp" id="gMore" spellcheck="false" placeholder="more endings, e.g. srt, csv, torrent"></div>
+    <div class="row"><label>Read at most</label><input class="inp" id="gMax" type="number" min="1" max="5000" value="500" style="flex:0 0 90px"><span class="muted">pages</span></div>
+  </div>
+  <div class="bd" id="gRun" style="display:none">
+    <div class="loading" style="justify-content:flex-start"><div class="spin"></div><span id="gCount">Starting…</span></div>
+    <div class="row"><label>Reading</label><div class="v muted" id="gNow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div></div>
+  </div>
+  <div class="bd" id="gDone" style="display:none">
+    <div class="row"><label>Found</label><div class="v" id="gSummary"></div></div>
+    <div class="row"><label>Save to</label><input class="inp" id="gDir" spellcheck="false"><button class="btn" id="gBrowse">…</button></div>
+    <div class="row"><label>Name has</label><input class="inp" id="gFilter" spellcheck="false" placeholder="show only names containing… (e.g. lecture)"></div>
+    <div class="row"><label>Files</label><label class="check"><input type="checkbox" id="gAll" checked> All</label><span class="muted" id="gPicked"></span></div>
+    <div class="picklist" id="gItems"></div>
+  </div>
+  <div class="btns" id="gBtns"></div>
+</div>
+
+<!-- Options -->
+<div class="dlg" id="dOpts" style="width:560px">
+  <div class="dt"><span>Options</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd">
+    <div class="row"><label>Save files to</label><input class="inp" id="oDir"><button class="btn" id="oBrowse">Browse…</button></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oCat"> Sort into category folders (Video, Music, Programs…)</label></div>
+    <div class="row"><label>At the same time</label><select class="inp" id="oPar" style="flex:0 0 90px"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></select><span class="muted">downloads</span></div>
+    <div class="row"><label>Connections</label><select class="inp" id="oConns" style="flex:0 0 90px"><option>8</option><option>16</option><option>32</option><option>48</option><option>64</option></select><span class="muted">most per file (anydl picks the best number by itself)</span></div>
+    <div class="row"><label>Speed limit</label><input class="inp" id="oLimit" type="number" min="0" style="flex:0 0 90px"><span class="muted">KB/s, 0 = no limit</span></div>
+    <div class="row"><label>Video quality</label><select class="inp" id="oQual" style="flex:0 0 110px"><option value="0">Best</option><option>2160</option><option>1440</option><option>1080</option><option>720</option><option>480</option><option>360</option></select><span class="muted">default choice</span></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oClip"> Watch the clipboard for copied links</label></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oTray"> Closing the window keeps anydl running in the tray</label></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oDark"> Dark theme</label></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oBoot"> Start anydl when Windows starts (in the tray)</label></div>
+    <div class="row"><label>yt-dlp</label><span class="muted" id="oYtdlp" style="flex:1">…</span><button class="btn" id="oYtdlpNow">Check now</button></div>
+    <div class="row"><label>Torrents</label><span class="muted" id="oMagnet" style="flex:1">Magnet links open with …</span><button class="btn" id="oMagnetSet">Use anydl…</button></div>
+  </div>
+  <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn pri" id="oSave">OK</button></div>
+</div>
+
+<!-- Simple message -->
+<div class="dlg" id="dMsg" style="width:500px">
+  <div class="dt"><span id="mTitle"></span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd" id="mBody" style="line-height:1.6;user-select:text"></div>
+  <div class="btns"><button class="btn pri" data-close>OK</button></div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<div class="ctx" id="ctx">
+  <a data-act="open">Open</a><a data-act="folder">Open folder</a><hr>
+  <a data-act="resume">Resume</a><a data-act="stop">Stop</a><hr>
+  <a data-act="copy">Copy link</a><a data-act="props">Properties</a><hr>
+  <a data-act="delete">Delete</a><a data-act="deletefile">Delete with file</a>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

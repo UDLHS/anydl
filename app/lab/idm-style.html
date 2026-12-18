@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>anydl — IDM-style demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{
+  --accent:#1f7ae0; --accent-2:#0e5bb5; --ok:#2e9e4f; --warn:#d98a00; --err:#d64545;
+  --bg:#f3f4f6; --panel:#ffffff; --panel-2:#f8f9fb; --line:#dfe2e7; --line-2:#eceef1;
+  --text:#1c2026; --muted:#6a7280; --sel:#dcebfd; --sel-line:#9cc5f5; --hover:#eef4fc;
+  --tool-h:68px; --row-h:24px; --font:13px;
+  font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; font-size:var(--font); color:var(--text);
+}
+:root.dark{
+  --bg:#1b1d21; --panel:#23262b; --panel-2:#1f2226; --line:#353941; --line-2:#2c3036;
+  --text:#e6e8eb; --muted:#99a0ab; --sel:#1d3b5e; --sel-line:#2f6bb0; --hover:#2a3038;
+}
+:root.compact{--tool-h:54px; --row-h:21px; --font:12px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#7d8590}
+body{display:flex;align-items:center;justify-content:center;padding:18px}
+button{font:inherit;color:inherit}
+.win{width:min(1180px,100%);height:min(720px,calc(100vh - 36px));background:var(--bg);display:flex;flex-direction:column;
+  border:1px solid #00000055;border-radius:8px;overflow:hidden;box-shadow:0 18px 50px #0006;position:relative}
+/* title + menu */
+.title{height:32px;display:flex;align-items:center;gap:8px;padding-left:10px;background:var(--panel);border-bottom:1px solid var(--line-2);user-select:none}
+.title .logo{width:18px;height:18px}
+.title b{font-weight:600}
+.title .sp{flex:1}
+.title .wc{width:46px;height:32px;display:grid;place-items:center;color:var(--muted)}
+.title .wc:hover{background:var(--hover)} .title .wc.x:hover{background:#e81123;color:#fff}
+.menu{display:flex;gap:2px;padding:2px 6px;background:var(--panel);border-bottom:1px solid var(--line)}
+.menu span{padding:3px 9px;border-radius:4px;cursor:default} .menu span:hover{background:var(--hover)}
+/* toolbar */
+.tools{height:var(--tool-h);display:flex;align-items:stretch;gap:2px;padding:4px 6px;background:linear-gradient(var(--panel),var(--panel-2));border-bottom:1px solid var(--line)}
+.tb{width:72px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:1px solid transparent;border-radius:6px;background:none;cursor:pointer;font-size:12px;padding:2px}
+.compact .tb{width:62px;font-size:11px}
+.tb svg{width:30px;height:30px} .compact .tb svg{width:24px;height:24px}
+.tb:hover{background:var(--hover);border-color:var(--line)} .tb:active{transform:translateY(1px)}
+.tb[disabled]{opacity:.38;pointer-events:none}
+.sep{width:1px;background:var(--line);margin:6px 4px}
+.paste{margin-left:auto;align-self:center;display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:0 4px 0 10px;height:34px;width:300px}
+.paste input{flex:1;border:0;outline:0;background:none;color:var(--text);font:inherit}
+.paste button{border:0;background:var(--accent);color:#fff;border-radius:4px;height:26px;padding:0 10px;cursor:pointer}
+/* body */
+.main{flex:1;display:flex;min-height:0}
+.side{width:210px;background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:6px 0;user-select:none}
+.side .h{padding:6px 10px 2px;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.node{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;cursor:pointer;border-left:3px solid transparent}
+.node.l2{padding-left:26px}
+.node:hover{background:var(--hover)} .node.on{background:var(--sel);border-left-color:var(--accent)}
+.node svg{width:16px;height:16px;flex:none} .node .n{margin-left:auto;color:var(--muted);font-size:11px}
+.list{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--panel)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+thead th{position:sticky;top:0;background:var(--panel-2);border-bottom:1px solid var(--line);border-right:1px solid var(--line-2);font-weight:500;text-align:left;padding:0 8px;height:26px;color:var(--muted);cursor:pointer;white-space:nowrap}
+thead th:hover{color:var(--text)}
+.scroll{flex:1;overflow:auto}
+tbody tr{height:var(--row-h);cursor:default}
+tbody tr:nth-child(even){background:var(--panel-2)}
+tbody tr:hover{background:var(--hover)}
+tbody tr.sel{background:var(--sel);outline:1px solid var(--sel-line);outline-offset:-1px}
+td{padding:0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-right:1px solid var(--line-2)}
+td.name{display:flex;align-items:center;gap:6px;height:var(--row-h)}
+td.name svg{width:16px;height:16px;flex:none}
+.st{display:flex;align-items:center;gap:6px}
+.mini{flex:1;height:8px;border-radius:2px;background:var(--line);overflow:hidden;min-width:40px}
+.mini i{display:block;height:100%;background:var(--accent)}
+.done{color:var(--ok)} .err{color:var(--err)} .paused{color:var(--warn)}
+.status{height:24px;display:flex;align-items:center;gap:16px;padding:0 10px;background:var(--panel-2);border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.status b{color:var(--text);font-weight:600}
+/* dialogs */
+.dim{position:absolute;inset:0;background:#0003;display:none}
+.dlg{position:absolute;background:var(--panel);border:1px solid #0005;border-radius:8px;box-shadow:0 16px 40px #0005;display:none;flex-direction:column;overflow:hidden}
+.dlg.show,.dim.show{display:flex}
+.dlg .dt{height:32px;display:flex;align-items:center;gap:8px;padding:0 0 0 10px;background:var(--panel-2);border-bottom:1px solid var(--line);font-weight:600;cursor:move;user-select:none}
+.dlg .dt .sp{flex:1}
+.dlg .dt .x{width:40px;height:32px;border:0;background:none;cursor:pointer}
+.dlg .dt .x:hover{background:#e81123;color:#fff}
+.dlg .bd{padding:14px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;align-items:center;gap:8px}
+.row label{width:92px;color:var(--muted)}
+.row .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inp{flex:1;height:28px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--text);padding:0 8px;font:inherit;min-width:0}
+select.inp{padding:0 4px}
+.btn{height:30px;padding:0 16px;border:1px solid var(--line);background:var(--panel-2);border-radius:5px;cursor:pointer}
+.btn:hover{border-color:var(--sel-line);background:var(--hover)}
+.btn.pri{background:var(--accent);border-color:var(--accent-2);color:#fff}
+.btn.pri:hover{background:var(--accent-2)}
+.btns{display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel-2)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);border-radius:14px;padding:3px 10px;cursor:pointer;background:var(--panel)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.thumb{width:132px;height:74px;border-radius:5px;background:linear-gradient(135deg,#4a7f3c,#a6c95b 60%,#f0d878);flex:none;position:relative}
+.thumb:after{content:"▶";position:absolute;inset:0;display:grid;place-items:center;color:#fffd;font-size:22px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 10px;background:var(--panel-2)}
+.tabs span{padding:6px 12px;border:1px solid transparent;border-bottom:0;border-radius:5px 5px 0 0;cursor:pointer;margin-bottom:-1px}
+.tabs span.on{background:var(--panel);border-color:var(--line)}
+.big{height:18px;border-radius:3px;background:var(--line);overflow:hidden;border:1px solid var(--line)}
+.big i{display:block;height:100%;background:repeating-linear-gradient(45deg,var(--accent) 0 10px,#3b8ff0 10px 20px);transition:width .3s}
+.segs{height:16px;border:1px solid var(--line);border-radius:3px;position:relative;background:var(--panel-2);overflow:hidden}
+.segs i{position:absolute;top:0;bottom:0;background:var(--ok)}
+.segs b{position:absolute;top:0;bottom:0;width:2px;background:var(--accent-2)}
+.conn{max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:4px}
+.conn td{height:20px;font-size:12px}
+.graph{height:46px;border:1px solid var(--line);border-radius:4px;background:var(--panel-2)}
+/* clipboard toast */
+.toast{position:absolute;right:14px;bottom:36px;width:330px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;box-shadow:0 10px 30px #0004;padding:10px 12px;display:none;gap:10px;align-items:center}
+.toast.show{display:flex}
+.toast .t{flex:1;min-width:0} .toast .t div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
+/* tweak panel (demo only) */
+.tweak{position:fixed;left:12px;bottom:12px;opacity:.35;transition:opacity .2s;background:#111c;color:#fff;border-radius:8px;padding:10px 12px;font:12px "Segoe UI",sans-serif;display:flex;flex-direction:column;gap:6px;z-index:9;backdrop-filter:blur(6px)}
+.tweak:hover{opacity:1}
+.tweak label{display:flex;gap:6px;align-items:center}
+.tweak b{font-size:11px;opacity:.7;text-transform:uppercase}
+.tweak button{color:#111;background:#fff;border:0;border-radius:4px;padding:4px 8px;cursor:pointer}
+@media (max-width:820px){.side{display:none}.paste{display:none}.hide-sm{display:none}}
+</style>
+</head>
+<body>
+
+<div class="tweak" id="tweak">
+  <b>Demo tweaks</b>
+  <label><input type="checkbox" id="tDark"> Dark theme</label>
+  <label><input type="checkbox" id="tCompact"> Compact</label>
+  <label>Accent <input type="color" id="tAccent" value="#1f7ae0"></label>
+  <button id="tToast">Simulate copied link</button>
+</div>
+
+<div class="win" id="win">
+  <div class="title">
+    <svg class="logo" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="var(--accent)"/><path d="M12 5v9m-4-4 4 4 4-4M7 18h10" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <b>anydl</b><span style="color:var(--muted)">Download Manager</span>
+    <span class="sp"></span>
+    <span class="wc">—</span><span class="wc">▢</span><span class="wc x">✕</span>
+  </div>
+  <div class="menu"><span>Tasks</span><span>File</span><span>Downloads</span><span>View</span><span>Help</span></div>
+
+  <div class="tools">
+    <button class="tb" id="bAdd" title="Add URL"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#2e9e4f"/><path d="M16 9v14M9 16h14" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>Add URL</button>
+    <button class="tb" id="bResume" title="Resume"><svg viewBox="0 0 32 32"><rect x="3" y="3" width="26" height="26" rx="6" fill="#1f7ae0"/><path d="M12 9l11 7-11 7z" fill="#fff"/></svg>Resume</button>
+    <button class="tb" id="bStop" title="Stop"><svg viewBox="0 0 32 32"><rect x="3" y="3" width="26" height="26" rx="6" fill="#d98a00"/><rect x="10" y="9" width="4" height="14" rx="1" fill="#fff"/><rect x="18" y="9" width="4" height="14" rx="1" fill="#fff"/></svg>Stop</button>
+    <button class="tb" id="bStopAll" title="Stop all"><svg viewBox="0 0 32 32"><rect x="6" y="1" width="23" height="23" rx="5" fill="#e3a63a"/><rect x="2" y="6" width="23" height="23" rx="5" fill="#d98a00"/><rect x="9" y="12" width="9" height="11" rx="1" fill="#fff"/></svg>Stop All</button>
+    <span class="sep"></span>
+    <button class="tb" id="bDel" title="Delete"><svg viewBox="0 0 32 32"><path d="M8 10h16l-1.5 18h-13z" fill="#d64545"/><rect x="6" y="6" width="20" height="4" rx="1.5" fill="#b33636"/><rect x="13" y="3" width="6" height="4" rx="1" fill="#b33636"/></svg>Delete</button>
+    <button class="tb" id="bDelDone" title="Delete completed"><svg viewBox="0 0 32 32"><path d="M8 10h16l-1.5 18h-13z" fill="#8a94a3"/><rect x="6" y="6" width="20" height="4" rx="1.5" fill="#6b7482"/><path d="M11 19l4 4 7-8" stroke="#2e9e4f" stroke-width="3" fill="none" stroke-linecap="round"/></svg>Delete Done</button>
+    <span class="sep"></span>
+    <button class="tb hide-sm" title="Options"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="#6b7482"/><circle cx="16" cy="16" r="5" fill="#fff"/><g stroke="#6b7482" stroke-width="4"><path d="M16 1v5M16 26v5M1 16h5M26 16h5"/></g></svg>Options</button>
+    <button class="tb hide-sm" title="Scheduler"><svg viewBox="0 0 32 32"><circle cx="16" cy="17" r="13" fill="#7a5bd6"/><circle cx="16" cy="17" r="10" fill="#fff"/><path d="M16 10v7l5 3" stroke="#7a5bd6" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>Scheduler</button>
+    <button class="tb hide-sm" id="bQStart" title="Start queue"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="18" height="4" rx="2" fill="#2e9e4f"/><rect x="3" y="13" width="18" height="4" rx="2" fill="#2e9e4f"/><rect x="3" y="21" width="12" height="4" rx="2" fill="#2e9e4f"/><path d="M20 15l10 6-10 6z" fill="#1f7ae0"/></svg>Start Queue</button>
+    <button class="tb hide-sm" id="bQStop" title="Stop queue"><svg viewBox="0 0 32 32"><rect x="3" y="5" width="18" height="4" rx="2" fill="#8a94a3"/><rect x="3" y="13" width="18" height="4" rx="2" fill="#8a94a3"/><rect x="3" y="21" width="12" height="4" rx="2" fill="#8a94a3"/><rect x="19" y="16" width="11" height="11" rx="2" fill="#d98a00"/></svg>Stop Queue</button>
+    <div class="paste"><input id="pasteBox" placeholder="Paste any link (video, file, page)…"><button id="pasteGo">Download</button></div>
+  </div>
+
+  <div class="main">
+    <div class="side" id="side"></div>
+    <div class="list">
+      <div class="scroll">
+        <table>
+          <colgroup><col style="width:34%"><col style="width:9%"><col style="width:17%"><col style="width:9%"><col style="width:11%"><col class="hide-sm" style="width:12%"><col class="hide-sm" style="width:8%"></colgroup>
+          <thead><tr><th>File Name</th><th>Size</th><th>Status</th><th>Time left</th><th>Transfer rate</th><th class="hide-sm">Last try</th><th class="hide-sm">Source</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="status"><span>Downloads: <b id="sCount">0</b></span><span>Active: <b id="sActive">0</b></span><span>Total speed: <b id="sSpeed">0 KB/s</b></span><span style="margin-left:auto">Clipboard watcher: <b style="color:var(--ok)">on</b></span></div>
+    </div>
+  </div>
+
+  <div class="dim" id="dim"></div>
+
+  <!-- Add URL -->
+  <div class="dlg" id="dAdd" style="left:calc(50% - 230px);top:120px;width:460px">
+    <div class="dt">Enter new address to download<span class="sp"></span><button class="x" data-close>✕</button></div>
+    <div class="bd">
+      <div class="row"><label>Address</label><input class="inp" id="addUrl" value="https://www.youtube.com/watch?v=aqz-KE-bpKQ"></div>
+      <div class="row" style="color:var(--muted);font-size:12px"><label></label>Any link works: files, videos, playlists, images, download pages.</div>
+    </div>
+    <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn pri" id="addOk">OK</button></div>
+  </div>
+
+  <!-- Download File Info -->
+  <div class="dlg" id="dInfo" style="left:calc(50% - 290px);top:80px;width:580px">
+    <div class="dt">Download File Info<span class="sp"></span><button class="x" data-close>✕</button></div>
+    <div class="bd">
+      <div class="row" style="align-items:flex-start;gap:12px">
+        <div class="thumb" id="infoThumb"></div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+          <div style="font-weight:600" id="infoTitle">Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film</div>
+          <div style="color:var(--muted)" id="infoSrc">YouTube · 10:34 · video + audio</div>
+          <div class="chips" id="qual"></div>
+        </div>
+      </div>
+      <div class="row"><label>URL</label><div class="v" id="infoUrl" style="color:var(--muted)"></div></div>
+      <div class="row"><label>Category</label><select class="inp" id="infoCat"><option>Video</option><option>Music</option><option>Programs</option><option>Compressed</option><option>Documents</option><option>Images</option><option>General</option></select><button class="btn">+</button></div>
+      <div class="row"><label>Save As</label><input class="inp" id="infoPath"><button class="btn">…</button></div>
+      <div class="row"><label>Description</label><input class="inp" placeholder="optional"></div>
+      <div class="row"><label>Size</label><div class="v" id="infoSize">95.9 MB</div><label style="width:auto">Connections</label><select class="inp" style="flex:0 0 90px"><option>Auto</option><option>8</option><option>16</option><option>32</option></select></div>
+    </div>
+    <div class="btns"><button class="btn" id="later">Download Later</button><button class="btn" data-close>Cancel</button><button class="btn pri" id="startDl">Start Download</button></div>
+  </div>
+
+  <!-- Download status (per file) -->
+  <div class="dlg" id="dProg" style="left:calc(50% - 260px);top:60px;width:520px">
+    <div class="dt"><span id="pTitle">68% go1.23.4.windows-amd64.zip</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+    <div class="tabs"><span class="on">Download status</span><span>Speed limiter</span><span>Options on completion</span></div>
+    <div class="bd">
+      <div class="row"><label></label><div class="v" id="pUrl" style="color:var(--muted)"></div></div>
+      <div class="row"><label>Status</label><div class="v" id="pStatus">Receiving data…</div></div>
+      <div class="row"><label>File size</label><div class="v" id="pSize"></div></div>
+      <div class="row"><label>Downloaded</label><div class="v" id="pDone"></div></div>
+      <div class="row"><label>Transfer rate</label><div class="v" id="pRate"></div></div>
+      <div class="row"><label>Time left</label><div class="v" id="pEta"></div></div>
+      <div class="row"><label>Resume</label><div class="v" style="color:var(--ok)">Yes</div></div>
+      <div class="big"><i id="pBar"></i></div>
+      <div id="details">
+        <div style="color:var(--muted);font-size:12px;margin:2px 0 4px">Start positions and download progress by connections</div>
+        <div class="segs" id="pSegs"></div>
+        <svg class="graph" id="pGraph" viewBox="0 0 400 46" preserveAspectRatio="none" style="width:100%;margin-top:8px"></svg>
+        <div class="conn" style="margin-top:8px"><table><thead><tr><th style="width:40px">N.</th><th style="width:110px">Downloaded</th><th>Info</th></tr></thead><tbody id="pConn"></tbody></table></div>
+      </div>
+    </div>
+    <div class="btns"><button class="btn" id="pDetails">&lt;&lt; Hide details</button><span style="flex:1"></span><button class="btn" id="pPause">Pause</button><button class="btn" data-close>Cancel</button></div>
+  </div>
+
+  <!-- clipboard toast -->
+  <div class="toast" id="toast">
+    <svg width="28" height="28" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="var(--accent)"/><path d="M12 5v9m-4-4 4 4 4-4M7 18h10" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg>
+    <div class="t"><b>Link copied</b><div id="toastUrl">https://www.tiktok.com/@scout2015/video/6718335390845095173</div></div>
+    <button class="btn pri" id="toastGo" style="padding:0 10px">Download</button>
+    <button class="btn" id="toastNo" style="padding:0 8px">✕</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const MB = 1024*1024;
+const ICON = {
+  Video:'<svg viewBox="0 0 16 16"><rect x="1" y="3" width="14" height="10" rx="2" fill="#d64545"/><path d="M6.5 5.5l4 2.5-4 2.5z" fill="#fff"/></svg>',
+  Music:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#7a5bd6"/><path d="M7 4.5v5.2a1.6 1.6 0 1 0 1 1.5V6.5l2.5-.7V4z" fill="#fff"/></svg>',
+  Programs:'<svg viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="2" fill="#1f7ae0"/><rect x="1" y="2" width="14" height="3" rx="1" fill="#0e5bb5"/><path d="M5 8l2 2-2 2M8.5 12h3" stroke="#fff" fill="none" stroke-width="1.3"/></svg>',
+  Compressed:'<svg viewBox="0 0 16 16"><rect x="2" y="1" width="12" height="14" rx="2" fill="#d98a00"/><path d="M8 1v2h-1v2h1v2h-1v2h1v2" stroke="#fff" stroke-width="1.2" fill="none"/></svg>',
+  Documents:'<svg viewBox="0 0 16 16"><path d="M3 1h7l3 3v11H3z" fill="#2e9e4f"/><path d="M5 7h6M5 9.5h6M5 12h4" stroke="#fff" stroke-width="1.2"/></svg>',
+  Images:'<svg viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="2" fill="#0f9ab8"/><circle cx="5" cy="6" r="1.5" fill="#fff"/><path d="M2 13l4-4 3 3 2-2 4 3" fill="#fff9"/></svg>',
+  General:'<svg viewBox="0 0 16 16"><path d="M3 1h7l3 3v11H3z" fill="#8a94a3"/></svg>',
+  Folder:'<svg viewBox="0 0 16 16"><path d="M1 3h5l1.5 1.5H15V13H1z" fill="#e8b84a"/></svg>',
+  Unfinished:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#d98a00"/><path d="M8 4v4l3 2" stroke="#fff" stroke-width="1.5" fill="none"/></svg>',
+  Finished:'<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#2e9e4f"/><path d="M4.5 8l2.5 2.5 4.5-5" stroke="#fff" stroke-width="1.6" fill="none"/></svg>',
+  Queue:'<svg viewBox="0 0 16 16"><path d="M2 3h9M2 7h9M2 11h6" stroke="#6b7482" stroke-width="2"/><path d="M11 9l4 2.5-4 2.5z" fill="#1f7ae0"/></svg>',
+};
+let downloads = [
+  {name:'go1.23.4.windows-amd64.zip', size:72.4*MB, done:49*MB, rate:0, state:'run', cat:'Compressed', src:'dl.google.com', url:'https://dl.google.com/go/go1.23.4.windows-amd64.zip', conns:8, last:'Today 10:42'},
+  {name:'Big Buck Bunny 60fps 4K.mp4', size:95.9*MB, done:95.9*MB, rate:0, state:'done', cat:'Video', src:'YouTube', url:'https://www.youtube.com/watch?v=aqz-KE-bpKQ', last:'Today 10:31'},
+  {name:'ffmpeg-master-latest-win64-gpl-shared.zip', size:140.2*MB, done:31*MB, rate:0, state:'run', cat:'Compressed', src:'github.com', url:'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip', conns:12, last:'Today 10:44'},
+  {name:'Lostin Powers - She so Heavy.m4a', size:1.66*MB, done:1.66*MB, state:'done', cat:'Music', src:'SoundCloud', url:'https://soundcloud.com/ethmusic/lostin-powers-she-so-heavy', last:'Yesterday'},
+  {name:'vlc-3.0.24-win64.exe', size:44.1*MB, done:12.3*MB, state:'paused', cat:'Programs', src:'videolan.org', url:'https://get.videolan.org/vlc/3.0.24/win64/vlc-3.0.24-win64.exe', last:'Yesterday'},
+  {name:'Team Fortress 2 [2010] - Intro.m4a', size:14.5*MB, done:14.5*MB, state:'done', cat:'Music', src:'YouTube playlist', url:'https://www.youtube.com/playlist?list=PLBB231211A4F62143', last:'Yesterday'},
+  {name:'manual.pdf', size:3.2*MB, done:0, state:'err', cat:'Documents', src:'example.com', url:'https://example.com/manual.pdf', last:'Mon', msg:'403 Forbidden'},
+  {name:'imgur_21yMxCS_Test.png', size:182, done:182, state:'done', cat:'Images', src:'Imgur', url:'https://imgur.com/21yMxCS', last:'Mon'},
+  {name:'7z2606-x64.exe', size:1.6*MB, done:0, state:'queued', cat:'Programs', src:'github.com', url:'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe', last:'—'},
+];
+downloads.forEach((d,i)=>{d.id=i; d.segs=makeSegs(d); d.hist=[];});
+let filter = {type:'all'}, selected = 0, sortKey = null, sortDir = 1;
+
+function makeSegs(d){
+  const n = d.conns || 8, s=[];
+  for(let i=0;i<n;i++){const a=d.size*i/n, b=d.size*(i+1)/n; s.push({a,b,pos:a+(b-a)*(d.done/d.size)});}
+  return s;
+}
+const fmt = b => b>=MB*1024? (b/MB/1024).toFixed(2)+' GB' : b>=MB? (b/MB).toFixed(b>=100*MB?0:1)+' MB' : b>=1024? (b/1024).toFixed(0)+' KB' : b+' B';
+const eta = s => !isFinite(s)||s<=0? '' : s<60? Math.ceil(s)+' sec' : s<3600? Math.floor(s/60)+' min '+Math.round(s%60)+' sec' : (s/3600).toFixed(1)+' h';
+
+function sideTree(){
+  const cats=['Compressed','Documents','Music','Programs','Video','Images'];
+  const c = k => downloads.filter(k).length;
+  const node=(key,label,icon,n,l2)=>`<div class="node ${l2?'l2':''} ${filter.type===key?'on':''}" data-f="${key}">${ICON[icon]}${label}<span class="n">${n}</span></div>`;
+  $('#side').innerHTML = `<div class="h">Categories</div>`+
+    node('all','All Downloads','Folder',downloads.length)+
+    cats.map(k=>node('cat:'+k,k,k,c(d=>d.cat===k),1)).join('')+
+    node('unfinished','Unfinished','Unfinished',c(d=>d.state!=='done'))+
+    node('finished','Finished','Finished',c(d=>d.state==='done'))+
+    `<div class="h">Queues</div>`+node('queue','Main download queue','Queue',c(d=>d.state==='queued'))+node('sync','Synchronization queue','Queue',0);
+  document.querySelectorAll('.node').forEach(n=>n.onclick=()=>{filter.type=n.dataset.f;render();});
+}
+function visible(){
+  let v = downloads.filter(d=> filter.type==='all' || (filter.type.startsWith('cat:')&&d.cat===filter.type.slice(4)) ||
+    (filter.type==='unfinished'&&d.state!=='done') || (filter.type==='finished'&&d.state==='done') || (filter.type==='queue'&&d.state==='queued'));
+  if(sortKey) v=[...v].sort((a,b)=> (a[sortKey]>b[sortKey]?1:-1)*sortDir);
+  return v;
+}
+function statusCell(d){
+  const p = d.size? d.done/d.size*100 : 0;
+  if(d.state==='done') return '<span class="done">Complete</span>';
+  if(d.state==='err') return `<span class="err">Error: ${d.msg}</span>`;
+  if(d.state==='queued') return '<span style="color:var(--muted)">Queued</span>';
+  return `<div class="st"><span class="${d.state==='paused'?'paused':''}" style="width:34px">${p.toFixed(0)}%</span><div class="mini"><i style="width:${p}%;${d.state==='paused'?'background:var(--warn)':''}"></i></div></div>`;
+}
+function render(){
+  sideTree();
+  $('#rows').innerHTML = visible().map(d=>`<tr data-id="${d.id}" class="${d.id===selected?'sel':''}">
+    <td class="name">${ICON[d.cat]}<span style="overflow:hidden;text-overflow:ellipsis">${d.name}</span></td>
+    <td>${fmt(d.size)}</td><td>${statusCell(d)}</td>
+    <td>${d.state==='run'?eta((d.size-d.done)/d.rate):''}</td>
+    <td>${d.state==='run'?fmt(d.rate)+'/s':''}</td>
+    <td class="hide-sm">${d.last}</td><td class="hide-sm">${d.src}</td></tr>`).join('');
+  document.querySelectorAll('#rows tr').forEach(tr=>{
+    tr.onclick=()=>{selected=+tr.dataset.id;render();};
+    tr.ondblclick=()=>openProg(+tr.dataset.id);
+  });
+  const act = downloads.filter(d=>d.state==='run');
+  $('#sCount').textContent = downloads.length; $('#sActive').textContent = act.length;
+  $('#sSpeed').textContent = fmt(act.reduce((s,d)=>s+d.rate,0))+'/s';
+  const sel = downloads[selected];
+  $('#bResume').disabled = !sel || !['paused','err','queued'].includes(sel.state);
+  $('#bStop').disabled = !sel || sel.state!=='run';
+  renderProg();
+}
+document.querySelectorAll('thead th').forEach((th,i)=>th.onclick=()=>{
+  const k=['name','size','state',null,'rate','last','src'][i]; if(!k) return;
+  sortDir = sortKey===k? -sortDir : 1; sortKey=k; render();
+});
+
+/* simulation: each segment progresses at a jittery rate; slow line ~2 MB/s total */
+let t=0;
+setInterval(()=>{
+  t++;
+  for(const d of downloads){
+    if(d.state!=='run'){d.rate=0; continue;}
+    let got=0;
+    for(const s of d.segs){
+      if(s.pos>=s.b) continue;
+      const r = (90+Math.random()*160)*1024*0.5; // per half-second
+      const step = Math.min(r, s.b-s.pos); s.pos+=step; got+=step;
+    }
+    d.done = Math.min(d.size, d.done+got);
+    d.rate = got*2; d.hist.push(d.rate); if(d.hist.length>80) d.hist.shift();
+    if(d.done>=d.size){d.state='done'; d.rate=0; d.last='Today '+new Date().toTimeString().slice(0,5); startNextQueued();}
+  }
+  render();
+},500);
+function startNextQueued(){ const q=downloads.find(d=>d.state==='queued'); if(q){q.state='run';} }
+
+/* dialogs */
+function show(id){$('#dim').classList.add('show');$(id).classList.add('show');}
+function hideAll(){document.querySelectorAll('.dlg,.dim').forEach(e=>e.classList.remove('show')); progId=null;}
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=hideAll);
+$('#dim').onclick=hideAll;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideAll();});
+
+let progId=null, detailsOpen=true;
+function openProg(id){progId=id; show('#dProg'); renderProg();}
+function renderProg(){
+  if(progId===null) return;
+  const d=downloads[progId], p=d.size? d.done/d.size*100:0;
+  $('#pTitle').textContent = `${p.toFixed(0)}% ${d.name}`;
+  $('#pUrl').textContent = d.url;
+  $('#pStatus').textContent = {run:'Receiving data…',done:'Complete',paused:'Paused',err:'Error: '+d.msg,queued:'Waiting in queue'}[d.state];
+  $('#pSize').textContent = fmt(d.size);
+  $('#pDone').textContent = `${fmt(d.done)} (${p.toFixed(2)} %)`;
+  $('#pRate').textContent = d.state==='run'? fmt(d.rate)+'/s' : '';
+  $('#pEta').textContent = d.state==='run'? eta((d.size-d.done)/d.rate) : '';
+  $('#pBar').style.width = p+'%';
+  $('#pPause').textContent = d.state==='run'?'Pause':'Resume';
+  $('#pSegs').innerHTML = d.segs.map(s=>`<i style="left:${s.a/d.size*100}%;width:${(s.pos-s.a)/d.size*100}%"></i><b style="left:${s.a/d.size*100}%"></b>`).join('');
+  $('#pConn').innerHTML = d.segs.map((s,i)=>`<tr><td>${i+1}</td><td>${fmt(s.pos-s.a)}</td><td>${s.pos>=s.b?'Finished':d.state==='run'?'Receiving data…':'Idle'}</td></tr>`).join('');
+  const h=d.hist, mx=Math.max(1,...h);
+  $('#pGraph').innerHTML = h.length>1? `<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${h.map((v,i)=>`${i*400/79},${44-v/mx*40}`).join(' ')}"/>` : '';
+  $('#details').style.display = detailsOpen?'block':'none';
+  $('#pDetails').textContent = detailsOpen?'<< Hide details':'Show details >>';
+}
+$('#pDetails').onclick=()=>{detailsOpen=!detailsOpen;renderProg();};
+$('#pPause').onclick=()=>{const d=downloads[progId]; d.state = d.state==='run'?'paused':'run'; render();};
+
+$('#bAdd').onclick=()=>{show('#dAdd'); $('#addUrl').select();};
+$('#addOk').onclick=()=>openInfo($('#addUrl').value);
+$('#pasteGo').onclick=()=>openInfo($('#pasteBox').value||'https://www.youtube.com/watch?v=aqz-KE-bpKQ');
+$('#pasteBox').onkeydown=e=>{if(e.key==='Enter')$('#pasteGo').click();};
+
+let pending=null;
+function openInfo(url){
+  hideAll();
+  const video = /youtu|tiktok|x\.com|instagram|facebook|vimeo/.test(url);
+  const name = video? 'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film' : decodeURIComponent(url.split('/').pop().split('?')[0]||'download.bin');
+  pending={url,video,name};
+  $('#infoUrl').textContent=url; $('#infoTitle').textContent=name;
+  $('#infoThumb').style.display = video?'block':'none';
+  $('#infoSrc').textContent = video? 'YouTube · 10:34 · video + audio' : 'Direct file · resume supported';
+  $('#qual').innerHTML = video? ['2160p','1440p','1080p','720p','480p','MP3','M4A'].map((q,i)=>`<span class="chip ${i===2?'on':''}">${q}</span>`).join('') : '';
+  document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');
+    const q=c.textContent; $('#infoSize').textContent = {'2160p':'612 MB','1440p':'318 MB','1080p':'188 MB','720p':'95.9 MB','480p':'52 MB','MP3':'14.6 MB','M4A':'29.3 MB'}[q];
+    $('#infoCat').value = /MP3|M4A/.test(q)?'Music':'Video'; updatePath();});
+  $('#infoSize').textContent = video? '188 MB':'44.1 MB';
+  $('#infoCat').value = video?'Video': /\.(exe|msi)$/i.test(name)?'Programs': /\.(zip|7z|rar)$/i.test(name)?'Compressed':'General';
+  updatePath(); show('#dInfo');
+}
+function updatePath(){
+  const q=document.querySelector('.chip.on')?.textContent||'';
+  const ext = /MP3/.test(q)?'.mp3':/M4A/.test(q)?'.m4a':pending.video?'.mp4':'';
+  $('#infoPath').value = `C:\\Users\\you\\Downloads\\${$('#infoCat').value}\\${pending.name}${ext}`;
+}
+$('#infoCat').onchange=updatePath;
+function addFromInfo(start){
+  const q=document.querySelector('.chip.on')?.textContent||'';
+  const size = parseFloat($('#infoSize').textContent)*MB;
+  const d={id:downloads.length,name:$('#infoPath').value.split('\\').pop(),size,done:0,rate:0,state:start?'run':'queued',cat:$('#infoCat').value,
+    src:pending.video?'YouTube':new URL(pending.url).hostname,url:pending.url,conns:8,last:'Today '+new Date().toTimeString().slice(0,5),hist:[]};
+  d.segs=makeSegs(d); downloads.unshift(d); downloads.forEach((x,i)=>x.id=i); selected=0; hideAll(); render();
+  if(start) openProg(0);
+}
+$('#startDl').onclick=()=>addFromInfo(true);
+$('#later').onclick=()=>addFromInfo(false);
+
+$('#bResume').onclick=()=>{const d=downloads[selected]; d.state='run'; render();};
+$('#bStop').onclick=()=>{downloads[selected].state='paused'; render();};
+$('#bStopAll').onclick=()=>{downloads.forEach(d=>{if(d.state==='run')d.state='paused'}); render();};
+$('#bDel').onclick=()=>{downloads.splice(selected,1); downloads.forEach((x,i)=>x.id=i); selected=Math.min(selected,downloads.length-1); render();};
+$('#bDelDone').onclick=()=>{downloads=downloads.filter(d=>d.state!=='done'); downloads.forEach((x,i)=>x.id=i); selected=0; render();};
+$('#bQStart').onclick=()=>{downloads.forEach(d=>{if(d.state==='queued')d.state='run'}); render();};
+$('#bQStop').onclick=()=>{downloads.forEach(d=>{if(d.state==='run')d.state='queued'}); render();};
+
+/* clipboard toast */
+$('#tToast').onclick=()=>$('#toast').classList.add('show');
+$('#toastNo').onclick=()=>$('#toast').classList.remove('show');
+$('#toastGo').onclick=()=>{$('#toast').classList.remove('show'); openInfo($('#toastUrl').textContent);};
+
+/* tweaks */
+$('#tDark').onchange=e=>document.documentElement.classList.toggle('dark',e.target.checked);
+$('#tCompact').onchange=e=>document.documentElement.classList.toggle('compact',e.target.checked);
+$('#tAccent').oninput=e=>{document.documentElement.style.setProperty('--accent',e.target.value);document.documentElement.style.setProperty('--accent-2',e.target.value);};
+
+/* drag dialogs by title */
+document.querySelectorAll('.dlg .dt').forEach(bar=>{
+  bar.onmousedown=e=>{ if(e.target.closest('button')) return; const dl=bar.parentElement, r=dl.getBoundingClientRect(), w=$('#win').getBoundingClientRect();
+    const ox=e.clientX-r.left, oy=e.clientY-r.top;
+    const mv=ev=>{dl.style.left=(ev.clientX-w.left-ox)+'px'; dl.style.top=(ev.clientY-w.top-oy)+'px';};
+    const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
+    addEventListener('mousemove',mv); addEventListener('mouseup',up); };
+});
+render();
+setTimeout(()=>openProg(0), 600);
+</script>
+</body>
+</html>
