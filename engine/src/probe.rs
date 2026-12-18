@@ -8,6 +8,8 @@ use reqwest::{
 };
 use url::Url;
 
+use crate::auth::{plain_for, same_origin, Credentials};
+
 #[derive(Debug, Clone)]
 pub struct ProbeInfo {
     /// The link as given (before redirects): asked again when the
@@ -21,6 +23,9 @@ pub struct ProbeInfo {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub date: Option<String>,
+    /// The redirect chain never left the origin, so bound credentials
+    /// (Authorization, raw Cookie) may go to `final_url`.
+    pub kept: bool,
 }
 
 impl ProbeInfo {
@@ -51,14 +56,6 @@ pub fn exact_range(value: &str) -> Option<(u64, u64, u64)> {
     (a <= b && b < n).then_some((a, b, n))
 }
 
-/// Would a browser send this site's cookies to `to` after a redirect from
-/// `from`? Same host, and never from HTTPS down to plain HTTP.
-pub fn same_site(from: &Url, to: &Url) -> bool {
-    let upgrade = from.scheme() == "http" && to.scheme() == "https" && from.port().is_none() && to.port().is_none();
-    from.host_str().map(str::to_ascii_lowercase) == to.host_str().map(str::to_ascii_lowercase)
-        && (upgrade || (from.scheme() == to.scheme() && from.port_or_known_default() == to.port_or_known_default()))
-}
-
 pub fn identity(h: &reqwest::header::HeaderMap) -> bool {
     h.get_all(reqwest::header::CONTENT_ENCODING).iter().all(|v| v.as_bytes().eq_ignore_ascii_case(b"identity"))
 }
@@ -69,52 +66,68 @@ pub async fn probe(client: &Client, url: &str) -> Result<ProbeInfo> {
     probe_with(client, url, &Default::default()).await
 }
 
-/// Same as [`probe`], sending extra headers (Referer, Cookie, ...).
+/// Same as [`probe`], sending extra headers (Referer, Cookie, ...). Cookie
+/// and Authorization headers are bound to the link's own origin.
 pub async fn probe_with(client: &Client, url: &str, headers: &reqwest::header::HeaderMap) -> Result<ProbeInfo> {
-    // A manually constructed Cookie header belongs to this site only. Follow
-    // redirects by hand: keep credentials while they stay on the same host
-    // (as a browser would), drop them once the link leaves it.
-    let private = headers.contains_key("cookie") || headers.contains_key("authorization");
-    let scoped;
-    let first = if private {
-        scoped = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()?;
-        &scoped
+    let mut plain = headers.clone();
+    let creds = Credentials::take_from(&mut plain);
+    probe_auth(client, url, &plain, &creds, "").await
+}
+
+/// Probe with credentials. Private requests follow redirects by hand: the
+/// cookie store picks cookies for each hop, and bound headers are dropped for
+/// good once the chain leaves the origin.
+pub async fn probe_auth(
+    client: &Client,
+    url: &str,
+    headers: &reqwest::header::HeaderMap,
+    creds: &Credentials,
+    user_agent: &str,
+) -> Result<ProbeInfo> {
+    let origin = Url::parse(url)?;
+    let private = creds.is_private();
+    let mut kept = true;
+    let resp = if private {
+        let mut b = Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15));
+        if !user_agent.is_empty() {
+            b = b.user_agent(user_agent);
+        }
+        let scoped = crate::auth::with_cookies(b, creds).build()?;
+        let mut target = origin.clone();
+        let mut hops = 0;
+        loop {
+            let resp = scoped
+                .get(target.clone())
+                .headers(plain_for(headers, &target))
+                .headers(creds.bound_for(&origin, &target, kept))
+                .header("Accept-Encoding", "identity")
+                .header(RANGE, "bytes=0-0")
+                .timeout(std::time::Duration::from_secs(30))
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)?;
+            if !resp.status().is_redirection() {
+                break resp;
+            }
+            hops += 1;
+            anyhow::ensure!(hops <= 10, "too many redirects");
+            let location = resp.headers().get("location").ok_or_else(|| anyhow::anyhow!("missing redirect target"))?.to_str()?;
+            let next = resp.url().join(location)?;
+            anyhow::ensure!(matches!(next.scheme(), "http" | "https"), "unsupported redirect");
+            kept &= same_origin(&origin, &next);
+            target = next;
+        }
     } else {
         client
-    };
-    let mut resp = first
-        .get(url)
-        .headers(headers.clone())
-        .header("Accept-Encoding", "identity")
-        .header(RANGE, "bytes=0-0")
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(reqwest::Error::without_url)?;
-    let mut hops = 0;
-    while private && resp.status().is_redirection() {
-        hops += 1;
-        anyhow::ensure!(hops <= 10, "too many redirects");
-        let location = resp.headers().get("location").ok_or_else(|| anyhow::anyhow!("missing redirect target"))?.to_str()?;
-        let target = resp.url().join(location)?;
-        let keep = same_site(resp.url(), &target);
-        let (next, extra) = if keep { (first, headers.clone()) } else { (client, Default::default()) };
-        resp = next
-            .get(target)
-            .headers(extra)
+            .get(origin.clone())
+            .headers(plain_for(headers, &origin))
             .header("Accept-Encoding", "identity")
             .header(RANGE, "bytes=0-0")
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
-            .map_err(reqwest::Error::without_url)?;
-        if !keep {
-            break; // `client` follows any further redirects itself
-        }
-    }
+            .map_err(reqwest::Error::without_url)?
+    };
     let status = resp.status();
     let empty =
         status == StatusCode::RANGE_NOT_SATISFIABLE && resp.headers().get(CONTENT_RANGE).is_some_and(|v| v == "bytes */0");
@@ -149,8 +162,7 @@ pub async fn probe_with(client: &Client, url: &str, headers: &reqwest::header::H
         .unwrap_or_else(|| "download".into());
 
     drop(resp);
-    let origin = Url::parse(url).unwrap_or_else(|_| final_url.clone());
-    Ok(ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date })
+    Ok(ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept })
 }
 
 /// `bytes 0-0/12345` -> 12345
@@ -228,17 +240,6 @@ mod tests {
     }
 
     #[test]
-    fn credentials_stay_on_one_site() {
-        let u = |s| Url::parse(s).unwrap();
-        assert!(same_site(&u("https://files.example.org/get?id=1"), &u("https://files.example.org/blob/a.zip")));
-        assert!(same_site(&u("http://example.org/a"), &u("https://example.org/a")));
-        assert!(!same_site(&u("https://example.org/a"), &u("http://example.org/a")));
-        assert!(!same_site(&u("https://example.org/a"), &u("https://cdn.example.org/a")));
-        assert!(!same_site(&u("https://example.org/a"), &u("https://example.org:8443/a")));
-        assert!(!same_site(&u("https://github.com/x"), &u("https://release-assets.githubusercontent.com/x")));
-    }
-
-    #[test]
     fn rejects_invalid_spans() {
         for raw in ["items 0-1/3", "bytes 1-0/2", "bytes 0-2/2", "bytes 0-1/*", "bytes 0-0/0", "bytes 1-2/3,4-5/6"] {
             assert_eq!(exact_range(raw), None);
@@ -259,6 +260,7 @@ mod tests {
             etag: None,
             last_modified: Some("Sun, 06 Nov 1994 08:49:37 GMT".into()),
             date: None,
+            kept: true,
         };
         assert_eq!(info.validator(), None);
         info.date = Some("Sun, 06 Nov 1994 08:49:45 GMT".into());

@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, ListenerMode, ListenerOptions, Session,
-    SessionOptions,
+    SessionOptions, ValidatedTorrentMetaV1Info,
 };
 
 use crate::engine::{Live, Paused};
@@ -104,26 +104,11 @@ impl Torrents {
         let AddTorrentResponse::ListOnly(r) = resp else {
             bail!("this torrent is already being downloaded");
         };
-        let info = &r.info;
-        let files: Vec<TorrentFile> = info
-            .iter_file_details()
-            .enumerate()
-            .filter(|(_, f)| !f.attrs().padding)
-            .map(|(index, f)| TorrentFile {
-                index,
-                path: f.filename.to_vec().join("/"),
-                size: f.len,
-            })
-            .collect();
-        let name = info
-            .name()
-            .map(|n| n.to_string())
-            .or_else(|| files.first().map(|f| f.path.clone()))
-            .unwrap_or_else(|| r.info_hash.as_string());
+        let (name, files, multi) = layout(&r.info, &r.info_hash.as_string())?;
         Ok(TorrentInfo {
             total: files.iter().map(|f| f.size).sum(),
-            multi: files.len() > 1 || files.first().is_some_and(|f| f.path.contains('/')),
-            name: sanitize(&name),
+            multi,
+            name,
             info_hash: r.info_hash.as_string(),
             files,
             torrent_bytes: r.torrent_bytes.to_vec(),
@@ -139,6 +124,7 @@ impl Torrents {
         src: &str,
         dir: &Path,
         only: Option<Vec<usize>>,
+        fresh: bool,
         live: Arc<Live>,
     ) -> Result<PathBuf> {
         live.set_stage("Reading torrent");
@@ -156,6 +142,13 @@ impl Torrents {
         } else {
             out.join(Path::new(&info.files[0].path))
         };
+
+        // A new download never writes into files that are already there (the
+        // torrent engine would overwrite them). A resumed one continues its own.
+        if fresh && result.exists() {
+            bail!("\"{}\" already exists in that folder: pick another folder or remove it first", result.display());
+        }
+        *live.path.lock().unwrap() = Some(result.clone());
 
         // Never delete a file that was there before we started.
         let existed: Vec<usize> = info
@@ -255,6 +248,49 @@ impl Torrents {
     }
 }
 
+/// Name, files and layout of a torrent. Refuses file names that could leave
+/// the download folder or misbehave on Windows (drive letters, device names,
+/// alternate data streams), which the torrent library does not reject.
+fn layout<B: AsRef<[u8]>>(info: &ValidatedTorrentMetaV1Info<B>, hash: &str) -> Result<(String, Vec<TorrentFile>, bool)> {
+    let mut files = Vec::new();
+    for (index, f) in info.iter_file_details().enumerate() {
+        if f.attrs().padding {
+            continue;
+        }
+        let parts: Vec<String> = f.filename.iter_components().map(|c| c.into_owned()).collect();
+        if let Some(bad) = parts.iter().find(|p| !safe_component(p)) {
+            bail!("this torrent has an unsafe file name ({bad:?}); not downloading it");
+        }
+        files.push(TorrentFile { index, path: parts.join("/"), size: f.len });
+    }
+    let name = info.name().map(|n| n.to_string()).or_else(|| files.first().map(|f| f.path.clone())).unwrap_or_else(|| hash.to_string());
+    let multi = files.len() > 1 || files.first().is_some_and(|f| f.path.contains('/'));
+    Ok((sanitize(&name), files, multi))
+}
+
+/// The files a saved .torrent writes, relative to the folder it was saved in
+/// (`dir` for one file, `dir\<name>` for several): what deleting it may remove.
+pub fn files_of(torrent: &[u8]) -> Result<(String, bool, Vec<PathBuf>)> {
+    let t = librqbit::torrent_from_bytes(torrent).context("not a .torrent file")?;
+    let info = t.info.data.validate().context("damaged .torrent file")?;
+    let (name, files, multi) = layout(&info, "torrent")?;
+    Ok((name, multi, files.into_iter().map(|f| f.path.split('/').collect::<PathBuf>()).collect()))
+}
+
+fn safe_component(c: &str) -> bool {
+    const DEVICES: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
+        "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    let stem = c.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    !c.is_empty()
+        && c != "."
+        && c != ".."
+        && !c.chars().any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control())
+        && !DEVICES.contains(&stem.as_str())
+        && matches!(Path::new(c).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)])
+}
+
 /// magnet / http(s) link to a .torrent / local .torrent file / info hash.
 async fn source(src: &str) -> Result<AddTorrent<'static>> {
     let s = src.trim();
@@ -287,7 +323,13 @@ fn sanitize(name: &str) -> String {
         .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
         .collect();
     let s = s.trim().trim_end_matches('.').to_string();
-    if s.is_empty() { "torrent".into() } else { s }
+    if s.is_empty() {
+        "torrent".into()
+    } else if !safe_component(&s) {
+        format!("_{s}") // a device name such as "CON"
+    } else {
+        s
+    }
 }
 
 #[cfg(test)]
@@ -308,5 +350,42 @@ mod tests {
     fn cleans_names() {
         assert_eq!(sanitize("a:b/c?"), "a_b_c_");
         assert_eq!(sanitize("  ..  "), "torrent");
+        assert_eq!(sanitize("CON"), "_CON");
+    }
+
+    #[test]
+    fn refuses_names_that_leave_the_folder() {
+        for bad in ["C:", "..", ".", "", "a\\b", "a/b", "file.txt:stream", "NUL", "com1.txt", "aux ", "x\u{1}"] {
+            assert!(!safe_component(bad), "{bad:?}");
+        }
+        for ok in ["ubuntu.iso", "Season 1", "con-tent.txt", "..hidden", "a.b.c"] {
+            assert!(safe_component(ok), "{ok:?}");
+        }
+    }
+
+    /// A minimal bencoded .torrent with the given file paths.
+    fn torrent(paths: &[&[&str]]) -> Vec<u8> {
+        fn s(x: &str) -> String {
+            format!("{}:{x}", x.len())
+        }
+        let files: String = paths
+            .iter()
+            .map(|p| format!("d6:lengthi1e4:pathl{}ee", p.iter().map(|c| s(c)).collect::<String>()))
+            .collect();
+        let pieces = "x".repeat(20);
+        format!("d4:infod5:filesl{files}e4:name{}12:piece lengthi16384e6:pieces20:{pieces}ee", s("pack")).into_bytes()
+    }
+
+    #[test]
+    fn lists_files_of_a_saved_torrent() {
+        let (name, multi, files) = files_of(&torrent(&[&["a.txt"], &["sub", "b.txt"]])).unwrap();
+        assert_eq!((name.as_str(), multi), ("pack", true));
+        assert_eq!(files, [PathBuf::from("a.txt"), Path::new("sub").join("b.txt")]);
+        let evil = torrent(&[&["C:", "Windows", "evil.dll"], &["ok"]]);
+        // The library itself accepts it: the check here is what stops it.
+        assert!(librqbit::torrent_from_bytes(&evil).unwrap().info.data.validate().is_ok());
+        assert!(files_of(&evil).is_err(), "drive letter accepted");
+        assert!(files_of(&torrent(&[&["x.txt:stream"], &["ok"]])).is_err());
+        assert!(files_of(b"not a torrent").is_err());
     }
 }

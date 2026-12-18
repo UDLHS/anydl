@@ -64,6 +64,20 @@ pub async fn resolve_with(client: &Client, link: &str, headers: &reqwest::header
     Ok(classify(crate::probe::probe_with(client, link, headers).await?))
 }
 
+/// Like [`resolve_with`], with scoped browser cookies and bound credentials.
+pub async fn resolve_auth(
+    client: &Client,
+    link: &str,
+    headers: &reqwest::header::HeaderMap,
+    creds: &crate::auth::Credentials,
+    user_agent: &str,
+) -> Result<Kind> {
+    if link.to_ascii_lowercase().starts_with("magnet:") {
+        return Ok(Kind::Magnet);
+    }
+    Ok(classify(crate::probe::probe_auth(client, link, headers, creds, user_agent).await?))
+}
+
 pub fn classify(info: ProbeInfo) -> Kind {
     let ct = info.content_type.as_deref().unwrap_or("").to_ascii_lowercase();
     let path = info.final_url.path().to_ascii_lowercase();

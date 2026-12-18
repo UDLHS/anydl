@@ -622,22 +622,6 @@ fn header_map(v: &Value) -> HeaderMap {
     h
 }
 
-/// yt-dlp's per-format `cookies` field ("a=1; Domain=.x.com; Path=/; Secure;
-/// b=2; ...") -> a Cookie header value ("a=1; b=2"). Sites like TikTok refuse
-/// the media link without the cookies from the extraction session.
-fn cookie_header(s: &str) -> Option<String> {
-    const ATTRS: [&str; 8] = ["domain", "path", "expires", "max-age", "secure", "httponly", "samesite", "comment"];
-    let pairs: Vec<&str> = s
-        .split(';')
-        .map(str::trim)
-        .filter(|t| {
-            let key = t.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
-            t.contains('=') && !ATTRS.contains(&key.as_str())
-        })
-        .collect();
-    (!pairs.is_empty()).then(|| pairs.join("; "))
-}
-
 /// A name that doesn't exist yet: "x.mp4", "x (1).mp4", ...
 fn free_path(dir: &Path, name: &str) -> PathBuf {
     let (stem, ext) = match name.rfind('.') {
@@ -787,21 +771,21 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
 async fn download_http(ctx: &Ctx<'_>, p: &Value, part_name: &str, pb: &ProgressBar) -> Result<PathBuf> {
     let url = p["url"].as_str().unwrap_or_default();
     let mut headers = header_map(&p["http_headers"]);
-    if let Some(c) = p["cookies"].as_str().and_then(cookie_header) {
-        if let Ok(v) = HeaderValue::from_str(&c) {
-            headers.insert(reqwest::header::COOKIE, v);
-        }
-    }
+    // Each cookie keeps its own domain and path; the store decides per request.
+    let parsed = url::Url::parse(url).context("bad media link")?;
+    let creds = crate::auth::Credentials::take_from(&mut headers)
+        .merge(&p["cookies"].as_str().map(|c| crate::auth::Credentials::from_set_cookie_list(c, &parsed)).unwrap_or_default());
     let ua = headers
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or(&ctx.opts.user_agent)
         .to_string();
     let client = engine::make_client(&ua, None)?;
-    let info = probe::probe_with(&client, url, &headers).await?;
+    let info = probe::probe_auth(&client, url, &headers, &creds, &ua).await?;
     let mut opts = ctx.opts.clone();
     opts.user_agent = ua;
     opts.headers = headers;
+    opts.credentials = creds;
     if let Some(c) = p["downloader_options"]["http_chunk_size"].as_u64() {
         opts.max_chunk = c;
     }
@@ -869,14 +853,32 @@ async fn ytdlp_download(ctx: &Ctx<'_>, page: &str, fid: &str, part_name: &str, p
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::cookie_header;
+#[cfg(all(test, windows))]
+mod update_tests {
+    use super::Tools;
 
-    #[test]
-    fn builds_cookie_header() {
-        let s = "tt_chain_token=abc; Domain=.tiktok.com; Path=/; Secure; Expires=1700000000; ttwid=1%7Cx; Domain=.tiktok.com; Path=/; HttpOnly";
-        assert_eq!(cookie_header(s).unwrap(), "tt_chain_token=abc; ttwid=1%7Cx");
-        assert_eq!(cookie_header("Domain=.x.com; Path=/"), None);
+    /// A stand-in yt-dlp in a throwaway folder (never the real tools): `-U`
+    /// replaces it with a broken copy and fails, as an interrupted update would.
+    #[tokio::test]
+    async fn failed_update_restores_the_previous_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("yt-dlp.cmd");
+        std::fs::write(dir.path().join("broken.txt"), "this is not a program\r\n").unwrap();
+        let script = "@echo off\r\nif \"%1\"==\"--version\" (echo 2026.01.01& exit /b 0)\r\ncopy /y \"%~dp0broken.txt\" \"%~f0\" >nul & echo ERROR: network down & exit /b 1\r\n";
+        std::fs::write(&fake, script).unwrap();
+        let tools = Tools {
+            ytdlp: fake.clone(),
+            gallery_dl: None,
+            ffmpeg_dir: None,
+            path_env: std::env::var_os("PATH").unwrap_or_default(),
+        };
+        assert_eq!(tools.ytdlp_version().await.as_deref(), Some("2026.01.01"));
+        let err = tools.update_ytdlp().await.unwrap_err();
+        assert!(format!("{err:#}").contains("network down") || format!("{err:#}").contains("version check"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&fake).unwrap(), script, "the previous yt-dlp was not restored");
+        assert_eq!(tools.ytdlp_version().await.as_deref(), Some("2026.01.01"));
+        // No backup copies left behind.
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
     }
 }

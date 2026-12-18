@@ -36,6 +36,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Bytes buffered per connection before one disk write.
 const FLUSH: usize = 1 << 20;
+/// Longest time received bytes wait in memory before being written.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// Progress is checkpointed (data synced, then the sidecar) at most this often...
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+/// ...and at least this often while anything changes.
+const SAVE_IDLE: Duration = Duration::from_secs(4);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 /// Each request asks for about this many seconds of data at the connection's
 /// current speed, then the connection is reused for the next request.
@@ -69,6 +75,12 @@ pub struct Options {
     pub live: Option<Arc<Live>>,
     /// Also download from mirrors of the file when the site lists them.
     pub mirrors: bool,
+    /// Cookies (scoped) and bound credentials. Cookie/Authorization headers
+    /// in `headers` are treated as bound credentials too.
+    pub credentials: crate::auth::Credentials,
+    /// Who owns the partial file (the app's job id). A partial owned by
+    /// someone else is never reused.
+    pub owner: Option<String>,
 }
 
 /// What a GUI needs to draw a download, updated twice a second, plus the
@@ -86,6 +98,9 @@ pub struct Live {
     pub stage: Mutex<String>,
     /// Set to pause: workers stop, progress is saved, download() returns [`Paused`].
     pub cancel: AtomicBool,
+    /// The output path this download reserved (its partial file is this
+    /// plus `.anydl-part`, its sidecar this plus `.anydl`).
+    pub path: Mutex<Option<PathBuf>>,
 }
 
 impl Live {
@@ -130,6 +145,8 @@ impl Default for Options {
             max_chunk: MAX_CHUNK,
             live: None,
             mirrors: true,
+            credentials: Default::default(),
+            owner: None,
         }
     }
 }
@@ -214,14 +231,27 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
+/// Where a request goes and the headers allowed there. Always replaced as a
+/// whole, so a request never pairs a new URL with another URL's headers.
+struct Target {
+    url: url::Url,
+    headers: reqwest::header::HeaderMap,
+}
+
+/// The headers for a request to `url`: the plain ones (Referer rules
+/// applied) plus bound credentials when `url` is still the origin.
+fn target_for(url: url::Url, origin: &url::Url, kept: bool, plain: &reqwest::header::HeaderMap, creds: &crate::auth::Credentials) -> Arc<Target> {
+    let mut headers = crate::auth::plain_for(plain, &url);
+    headers.extend(creds.bound_for(origin, &url, kept));
+    Arc::new(Target { url, headers })
+}
+
 /// One place to get the file from: the server we were sent to (once per
 /// server IP), or a mirror.
 struct Source {
     client: Client,
-    /// Can change when an expired link is refreshed.
-    url: Mutex<String>,
-    /// Extra headers (cookies, referer). Mirrors get none.
-    headers: reqwest::header::HeaderMap,
+    /// Replaced when an expired link is refreshed.
+    target: std::sync::RwLock<Arc<Target>>,
     /// Errors in a row.
     fails: AtomicUsize,
     dead: AtomicBool,
@@ -229,11 +259,10 @@ struct Source {
 }
 
 impl Source {
-    fn new(client: Client, url: String, headers: reqwest::header::HeaderMap, mirror: bool) -> Arc<Source> {
+    fn new(client: Client, target: Arc<Target>, mirror: bool) -> Arc<Source> {
         Arc::new(Source {
             client,
-            url: Mutex::new(url),
-            headers,
+            target: std::sync::RwLock::new(target),
             fails: AtomicUsize::new(0),
             dead: AtomicBool::new(false),
             mirror,
@@ -243,6 +272,9 @@ impl Source {
 
 struct Shared {
     workers: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Workers wake the controller when they finish or fail, so completion
+    /// is acted on at once instead of at the next tick.
+    wake: tokio::sync::Notify,
     total: u64,
     validator: String,
     hash: Mutex<Option<String>>,
@@ -490,6 +522,7 @@ async fn worker(sh: Arc<Shared>, mut idx: usize, _permit: OwnedSemaphorePermit) 
     if !left {
         sh.active.fetch_sub(1, SeqCst);
     }
+    sh.wake.notify_one();
 }
 
 /// One bounded request for the next part of range `idx`, read to the end so
@@ -527,15 +560,20 @@ async fn fetch_chunk(sh: &Shared, src: &Source, idx: usize, chunk: u64) -> Resul
 
 /// GET bytes [from, to) of the file into range `idx`.
 async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64) -> Result<()> {
-    let url = src.url.lock().unwrap().clone();
+    let target = src.target.read().unwrap().clone();
     let request = src
         .client
-        .get(&url)
-        .headers(src.headers.clone())
+        .get(target.url.clone())
+        .headers(target.headers.clone())
         .header("Accept-Encoding", "identity")
         .header(RANGE, format!("bytes={}-{}", from, to - 1));
     let request = if src.mirror { request } else { request.header("If-Range", &sh.validator) };
     let resp = request.send().await.map_err(reqwest::Error::without_url)?;
+    // A redirect here would be another resource or another destination:
+    // never use it silently. The refresh path re-checks identity instead.
+    if resp.url() != &target.url || resp.status().is_redirection() {
+        return Err(Refused("the link now redirects elsewhere".into()).into());
+    }
     let st = resp.status();
     if st == StatusCode::TOO_MANY_REQUESTS || st == StatusCode::SERVICE_UNAVAILABLE {
         if let Some(secs) = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| {
@@ -573,6 +611,7 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
 
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(FLUSH + (256 << 10));
+    let mut flushed = Instant::now();
     loop {
         match tokio::time::timeout(READ_TIMEOUT, stream.next()).await {
             Ok(Some(Ok(chunk))) => {
@@ -594,8 +633,11 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
                 if recv > to {
                     return Err(Refused("excess bytes in range".into()).into());
                 }
-                if buf.len() >= FLUSH && recv < to {
+                // Write out every 1 MiB, or every second on slow links, so a
+                // hard stop loses little.
+                if (buf.len() >= FLUSH || flushed.elapsed() >= FLUSH_EVERY) && recv < to {
                     flush(sh, idx, &mut buf)?;
+                    flushed = Instant::now();
                 }
             }
             Ok(None) => {
@@ -682,16 +724,6 @@ fn set_sparse(f: &File) {
 #[cfg(not(windows))]
 fn set_sparse(_f: &File) {}
 
-fn transfer_headers(info: &ProbeInfo, opts: &Options) -> reqwest::header::HeaderMap {
-    let mut headers = opts.headers.clone();
-    // Credentials follow a redirect only within the same site, as in a browser.
-    if !crate::probe::same_site(&info.origin, &info.final_url) {
-        headers.remove(reqwest::header::COOKIE);
-        headers.remove(reqwest::header::AUTHORIZATION);
-    }
-    headers
-}
-
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(suffix);
@@ -708,13 +740,22 @@ fn reserved() -> &'static Mutex<HashSet<PathBuf>> {
 struct Reservation(PathBuf);
 impl Drop for Reservation {
     fn drop(&mut self) {
-        reserved().lock().unwrap().remove(&self.0);
+        reserved().lock().unwrap().remove(&reservation_key(&self.0));
+    }
+}
+
+/// Windows file names ignore case: "File.zip" and "file.zip" are one file.
+fn reservation_key(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(p.as_os_str().to_string_lossy().to_lowercase())
+    } else {
+        p.to_path_buf()
     }
 }
 
 // Keep the part locked through verification and publication. Never truncate a
 // pre-existing file merely because its name looks like one of our partials.
-fn claim(dir: &Path, name: &str, info: &ProbeInfo) -> Result<(Reservation, File, Option<Meta>)> {
+fn claim(dir: &Path, name: &str, info: &ProbeInfo, owner: Option<&str>) -> Result<(Reservation, File, Option<Meta>)> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
@@ -724,7 +765,7 @@ fn claim(dir: &Path, name: &str, info: &ProbeInfo) -> Result<(Reservation, File,
         let path = if i == 0 { dir.join(name) } else { dir.join(format!("{stem} ({i}){ext}")) };
         let part = with_suffix(&path, ".anydl-part");
         let side = with_suffix(&path, ".anydl");
-        if taken.contains(&path) || path.try_exists()? {
+        if taken.contains(&reservation_key(&path)) || path.try_exists()? {
             continue;
         }
         let (file, meta) = if part.try_exists()? {
@@ -738,6 +779,10 @@ fn claim(dir: &Path, name: &str, info: &ProbeInfo) -> Result<(Reservation, File,
                 Err(e) => return Err(e.into()),
             }
             let Some(m) = Meta::load(&side) else { continue };
+            // Another download's partial (same link, other job) is not ours.
+            if m.owner.is_some() && m.owner.as_deref() != owner {
+                continue;
+            }
             if !m.matches(info, info.total.unwrap_or(0)) || file.metadata()?.len() != m.total {
                 continue;
             }
@@ -754,7 +799,7 @@ fn claim(dir: &Path, name: &str, info: &ProbeInfo) -> Result<(Reservation, File,
             file.try_lock()?;
             (file, None)
         };
-        taken.insert(path.clone());
+        taken.insert(reservation_key(&path));
         return Ok((Reservation(path), file, meta));
     }
     unreachable!()
@@ -843,31 +888,43 @@ pub async fn download(
 ) -> Result<Outcome> {
     std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
     let name = crate::probe::sanitize_filename(name.unwrap_or(&info.filename));
+    let mut plain = opts.headers.clone();
+    let creds = crate::auth::Credentials::take_from(&mut plain).merge(&opts.credentials);
     let scoped;
-    let client = if opts.headers.contains_key("cookie") || opts.headers.contains_key("authorization") {
-        scoped = Client::builder()
+    let client = if creds.is_private() {
+        // No automatic redirects (credentials are decided per destination)
+        // and the scoped cookie store.
+        let mut b = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(&opts.user_agent)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(READ_TIMEOUT)
-            .build()?;
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(64);
+        if !opts.user_agent.is_empty() {
+            b = b.user_agent(&opts.user_agent);
+        }
+        scoped = crate::auth::with_cookies(b, &creds).build()?;
         &scoped
     } else {
         client
     };
-    let (reservation, file, resumed) = claim(dir, &name, info)?;
+    let (reservation, file, resumed) = claim(dir, &name, info, opts.owner.as_deref())?;
     let final_path = reservation.0.clone();
+    if let Some(l) = &opts.live {
+        *l.path.lock().unwrap() = Some(final_path.clone());
+    }
     let part = with_suffix(&final_path, ".anydl-part");
     let meta_path = with_suffix(&final_path, ".anydl");
     pb.set_prefix(final_path.file_name().unwrap_or_default().to_string_lossy().into_owned());
 
     let started = Instant::now();
+    let auth = Auth { plain: &plain, creds: &creds };
     let result = match (info.ranges, info.total) {
         (true, Some(total)) if total > 0 && info.validator().is_some() => {
-            segmented(client, info, total, file.try_clone()?, resumed, &meta_path, opts, global, pb).await
+            segmented(client, info, total, file.try_clone()?, resumed, &meta_path, opts, &auth, global, pb).await
         }
         _ => tokio::select! {
-            value=single_stream(client, info, &file, opts, global, pb)=>value,
+            value=single_stream(client, info, &file, opts, &auth, global, pb)=>value,
             _=async {
                 loop {
                     if opts.live.as_ref().is_some_and(|l|l.cancelled()){break}
@@ -922,13 +979,21 @@ pub async fn download(
 
 /// One client per server IP (IPv4 preferred), so connections are spread
 /// across CDN edges instead of all landing on one.
-async fn clients_for(client: &Client, info: &ProbeInfo, opts: &Options) -> Vec<Client> {
+/// Request headers and credentials of one download.
+struct Auth<'a> {
+    plain: &'a reqwest::header::HeaderMap,
+    creds: &'a crate::auth::Credentials,
+}
+
+/// Mirrors never get credentials, and only serve public HTTPS links whose
+/// URL names the file on its own (no query that might select content).
+fn mirrors_allowed(info: &ProbeInfo, private: bool) -> bool {
+    !private && info.origin.scheme() == "https" && info.origin.query().is_none()
+}
+
+async fn clients_for(client: &Client, info: &ProbeInfo, opts: &Options, private: bool) -> Vec<Client> {
     let fallback = vec![client.clone()];
-    if opts.headers.contains_key("cookie")
-        || opts.headers.contains_key("authorization")
-        || !opts.multi_ip
-        || opts.user_agent.is_empty()
-    {
+    if private || !opts.multi_ip || opts.user_agent.is_empty() {
         return fallback;
     }
     let Some(host) = info.final_url.host_str() else { return fallback };
@@ -963,11 +1028,13 @@ async fn segmented(
     resumed: Option<Meta>,
     meta_path: &Path,
     opts: &Options,
+    auth: &Auth<'_>,
     global: &Global,
     pb: &ProgressBar,
 ) -> Result<SegDone> {
     let min_piece = opts.min_piece.max(64 << 10);
-    let clients = clients_for(client, info, opts).await;
+    let private = auth.creds.is_private();
+    let clients = clients_for(client, info, opts, private).await;
     let host = info.final_url.host_str().unwrap_or("").to_ascii_lowercase();
     let max = opts.max_conns.max(1);
     // Start from what worked on this server last time.
@@ -976,8 +1043,8 @@ async fn segmented(
         Some(l) => l.conns.clamp(1, max),
         None => opts.start_conns.clamp(1, max),
     };
-    let sources: Vec<Arc<Source>> =
-        clients.into_iter().map(|c| Source::new(c, info.final_url.to_string(), transfer_headers(info, opts), false)).collect();
+    let first = target_for(info.final_url.clone(), &info.origin, info.kept, auth.plain, auth.creds);
+    let sources: Vec<Arc<Source>> = clients.into_iter().map(|c| Source::new(c, first.clone(), false)).collect();
 
     let saved_hash = resumed.as_ref().and_then(|m| m.sha256.clone());
     let (file, segs) = match resumed {
@@ -1011,6 +1078,7 @@ async fn segmented(
 
     let sh = Arc::new(Shared {
         workers: Mutex::new(vec![]),
+        wake: tokio::sync::Notify::new(),
         total,
         hash: Mutex::new(saved_hash),
         validator: info.validator().context("missing validator")?.to_string(),
@@ -1039,6 +1107,8 @@ async fn segmented(
         Meta {
             origin: Some(info.origin.to_string()),
             sha256: sh.hash.lock().unwrap().clone(),
+            owner: opts.owner.clone(),
+            // The URL these bytes came from (refreshes keep the same resource).
             url: info.final_url.to_string(),
             total,
             etag: info.etag.clone(),
@@ -1079,6 +1149,7 @@ async fn segmented(
     let mut last_t = Instant::now();
     let mut speed = 0.0f64;
     let mut ticks = 0u64;
+    let mut last_save = (Instant::now(), sh.done.load(SeqCst));
     let mut peak = 0usize;
     let debug = sh.debug;
 
@@ -1102,26 +1173,40 @@ async fn segmented(
 
     // Look for mirrors while the download runs; they join when found. Not
     // for logged-in downloads: cookies must never go to other servers.
-    let private = info.origin.scheme() != "https"
-        || info.origin.query().is_some()
-        || opts.headers.contains_key(reqwest::header::COOKIE)
-        || opts.headers.contains_key(reqwest::header::AUTHORIZATION);
-    let mut finder = (opts.mirrors && !private && total >= crate::mirrors::MIN_SIZE).then(|| {
+    let mut finder = (opts.mirrors && mirrors_allowed(info, private) && total >= crate::mirrors::MIN_SIZE).then(|| {
         let (client, origin, fin) = (client.clone(), info.origin.clone(), info.final_url.clone());
         tokio::spawn(async move { crate::mirrors::find(&client, &origin, &fin, total).await })
     });
     let mut mirrors_used = 0usize;
     let mut sha256 = sh.hash.lock().unwrap().clone();
     let mut last_refresh: Option<Instant> = None;
-    let mut refresher: Option<tokio::task::JoinHandle<Option<String>>> = None;
+    let mut refresher: Option<tokio::task::JoinHandle<Option<Arc<Target>>>> = None;
 
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
+        let woke = tokio::select! {
+            _ = tick.tick() => false,
+            _ = sh.wake.notified() => true,
             _ = &mut ctrl_c => {
                 save(&sh)?;
                 pb.abandon_with_message("paused");
                 bail!("Paused. Run the same command again to resume.");
+            }
+        };
+        if woke {
+            // A worker finished or failed. Completion is handled now (mirror
+            // discovery can no longer help a finished file); a failure or a
+            // stop goes through the normal checks below; anything else waits
+            // for the tick.
+            if sh.complete() && sh.active.load(SeqCst) == 0 && !sh.stop.load(SeqCst) {
+                if let Some(h) = finder.take() {
+                    h.abort();
+                }
+                break;
+            }
+            let failing = sh.stop.load(SeqCst) || (sh.active.load(SeqCst) == 0 && sh.failed.load(SeqCst) > 0);
+            let cancelled = opts.live.as_ref().is_some_and(|l| l.cancelled());
+            if !failing && !cancelled {
+                continue;
             }
         }
         ticks += 1;
@@ -1166,8 +1251,11 @@ async fn segmented(
         if sh.complete() && sh.active.load(SeqCst) == 0 && finder.is_none() && !sh.stop.load(SeqCst) {
             break;
         }
-        if ticks % 8 == 0 {
+        // Checkpoint: every second while data arrives, at least every 4 s.
+        let since = now.duration_since(last_save.0);
+        if (since >= SAVE_EVERY && done != last_save.1) || since >= SAVE_IDLE {
             save(&sh)?;
+            last_save = (now, done);
         }
 
         // Mirrors found: add them and let the controller try more connections.
@@ -1192,7 +1280,8 @@ async fn segmented(
                 if mirrors_used > 0 {
                     let mut s = sh.sources.write().unwrap();
                     for u in &found.urls {
-                        s.push(Source::new(client.clone(), u.to_string(), Default::default(), true));
+                        let plain = target_for(u.clone(), u, false, &Default::default(), &Default::default());
+                        s.push(Source::new(client.clone(), plain, true));
                     }
                     drop(s);
                     if opts.adaptive {
@@ -1213,7 +1302,8 @@ async fn segmented(
         if let Some(h) = refresher.take_if(|h| h.is_finished()) {
             if let Some(Ok(Some(fresh))) = futures_util::FutureExt::now_or_never(h) {
                 for s in sh.sources.read().unwrap().iter().filter(|s| !s.mirror) {
-                    *s.url.lock().unwrap() = fresh.clone();
+                    // URL and its headers change together.
+                    *s.target.write().unwrap() = fresh.clone();
                     s.fails.store(0, SeqCst);
                     s.dead.store(false, SeqCst);
                 }
@@ -1226,12 +1316,21 @@ async fn segmented(
             && last_refresh.is_none_or(|t| now - t > Duration::from_secs(5))
         {
             last_refresh = Some(now);
-            let (client, origin, headers) = (client.clone(), info.origin.to_string(), opts.headers.clone());
+            let (client, origin, ua) = (client.clone(), info.origin.to_string(), opts.user_agent.clone());
+            let (plain, creds) = (auth.plain.clone(), auth.creds.clone());
             let validator = sh.validator.clone();
+            let current = sh.source(0).map(|s| s.target.read().unwrap().url.clone()).unwrap_or_else(|| info.final_url.clone());
             refresher = Some(tokio::spawn(async move {
-                let p = crate::probe::probe_with(&client, &origin, &headers).await.ok()?;
-                (p.ranges && p.total == Some(total) && validator.starts_with('"') && p.validator() == Some(validator.as_str()))
-                    .then(|| p.final_url.to_string())
+                // Credentials are decided again for the new destination.
+                let p = crate::probe::probe_auth(&client, &origin, &plain, &creds, &ua).await.ok()?;
+                // Only the same resource: same validator, size, and URL up to
+                // its signature (another host, port or path is another file).
+                (p.ranges
+                    && p.total == Some(total)
+                    && validator.starts_with('"')
+                    && p.validator() == Some(validator.as_str())
+                    && crate::meta::same_resource(current.as_str(), &p.final_url, true))
+                .then(|| target_for(p.final_url.clone(), &p.origin, p.kept, &plain, &creds))
             }));
         }
         if debug && ticks % 2 == 0 {
@@ -1365,6 +1464,7 @@ async fn single_stream(
     info: &ProbeInfo,
     file: &File,
     opts: &Options,
+    auth: &Auth<'_>,
     global: &Global,
     pb: &ProgressBar,
 ) -> Result<u64> {
@@ -1372,7 +1472,7 @@ async fn single_stream(
     let _permit = global.conns.clone().acquire_owned().await?;
     let resp = client
         .get(info.final_url.clone())
-        .headers(transfer_headers(info, opts))
+        .headers(target_for(info.final_url.clone(), &info.origin, info.kept, auth.plain, auth.creds).headers.clone())
         .header("Accept-Encoding", "identity")
         .send()
         .await
@@ -1450,5 +1550,30 @@ mod integrity_tests {
         assert!(publish(&part, &dest).is_err());
         assert_eq!(std::fs::read(dest).unwrap(), b"original");
         assert_eq!(std::fs::read(part).unwrap(), b"new");
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[test]
+    fn mirrors_never_serve_private_or_selected_links() {
+        let info = |u: &str| crate::probe::ProbeInfo {
+            origin: url::Url::parse(u).unwrap(),
+            final_url: url::Url::parse(u).unwrap(),
+            total: Some(1),
+            ranges: true,
+            filename: "f".into(),
+            content_type: None,
+            etag: None,
+            last_modified: None,
+            date: None,
+            kept: true,
+        };
+        assert!(mirrors_allowed(&info("https://example.org/f.iso"), false));
+        assert!(!mirrors_allowed(&info("https://example.org/f.iso"), true), "authenticated download");
+        assert!(!mirrors_allowed(&info("http://example.org/f.iso"), false));
+        assert!(!mirrors_allowed(&info("https://example.org/get?id=1"), false));
     }
 }

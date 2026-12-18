@@ -298,7 +298,8 @@ impl App<'_> {
         }
         let only = only.map(|v| v.into_iter().map(|i| info.files[i].index).collect());
         let live = Arc::new(engine::Live::default());
-        let dl = t.download(link, &self.dir, only, live.clone());
+        // The command line resumes by running again, so it continues existing files.
+        let dl = t.download(link, &self.dir, only, false, live.clone());
         tokio::pin!(dl);
         pb.disable_steady_tick();
         pb.set_style(

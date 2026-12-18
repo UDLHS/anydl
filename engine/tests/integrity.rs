@@ -87,6 +87,7 @@ async fn transfer_from(tag: bool, same: bool, corrupt: bool, signed: Option<&str
             None => url.replace("/new/", "/old/"),
         },
         origin: signed.map(|_| url.clone()),
+        owner: None,
         sha256: None,
         total: N as u64,
         etag: info.etag.clone(),

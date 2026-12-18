@@ -1,6 +1,10 @@
 //! anydl: a fast downloader engine. Used by the `anydl` command
 //! line tool and the desktop app.
 
+/// The engine's version; the app, the extension and the CLI use the same one.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub mod auth;
 pub mod engine;
 pub mod grab;
 pub mod hosts;
