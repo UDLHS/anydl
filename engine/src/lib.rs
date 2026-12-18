@@ -1,4 +1,4 @@
-//! anydl: a fast, IDM-style downloader engine. Used by the `anydl` command
+//! anydl: a fast downloader engine. Used by the `anydl` command
 //! line tool and the desktop app.
 
 pub mod engine;

@@ -1,6 +1,6 @@
 # anydl engine (phase 1)
 
-Fast, IDM-style segmented downloader. Command line for now; the desktop UI and browser extension come later.
+Fast segmented downloader. Command line for now; the desktop UI and browser extension come later.
 
 ## Build
 ```powershell
@@ -57,7 +57,7 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Honest limit:** on a slow line (about 1 MB/s here), one good server already fills it. Mirrors help when the server you're sent to is slower than your line.
 
 ## What it does today
-- **Dynamic segmentation:** a free connection takes the largest piece still downloading and splits it in half, the same way IDM does.
+- **Dynamic segmentation:** a free connection takes the largest piece still downloading and splits it in half.
 - **Adaptive connections:** starts with 8 and tries 4 more at a time, keeping them only if total speed rises by more than 10%. Re-checks every 30 s.
 - **Keep-alive chunks:** each connection asks for about 4 s of data at a time and reuses the same connection, so splitting never drops a connection.
 - **Handles "too busy" replies:** on a 429/503 it drops to what the server tolerates and honors `Retry-After`, then probes back up by one connection every 5 s.

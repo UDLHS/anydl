@@ -1,6 +1,6 @@
 ﻿//! The segmented download engine.
 //!
-//! * IDM-style dynamic segmentation: a free connection takes an unclaimed
+//! * Dynamic segmentation: a free connection takes an unclaimed
 //!   range, or splits the range that will finish *last* (slow connections
 //!   get most of their remainder taken away).
 //! * Adaptive connection count: starts small, keeps adding connections while

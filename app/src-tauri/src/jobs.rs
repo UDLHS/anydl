@@ -78,7 +78,7 @@ pub struct Job {
 #[serde(default)]
 pub struct Settings {
     pub download_dir: PathBuf,
-    /// Save into Downloads\Video, Downloads\Music... like IDM.
+    /// Save into Downloads\Video, Downloads\Music...
     pub category_folders: bool,
     pub max_parallel: usize,
     pub max_conns: usize,

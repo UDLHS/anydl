@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! anydl desktop app: an IDM-style window over the anydl engine.
+//! anydl desktop app: a desktop window over the anydl engine.
 
 mod assoc;
 mod bridge;

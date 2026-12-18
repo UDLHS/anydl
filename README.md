@@ -1,13 +1,13 @@
 # anydl
 
-A fast, IDM-style download manager for Windows that takes any link: files, videos, playlists, images, torrents and whole sites.
+A fast download manager for Windows that takes any link: files, videos, playlists, images, torrents and whole sites.
 
 ## What's in here
 
 | Folder | What it is |
 |---|---|
 | [`engine/`](engine/) | Rust download engine and `anydl` command-line tool. Multi-connection downloads with adaptive connection counts, resume, mirrors, SHA-256 checks, media through yt-dlp, torrents through librqbit, and a site grabber. |
-| [`app/`](app/) | Tauri v2 desktop app in IDM's style, with a queue, a clipboard watcher, the tray, a browser bridge, and an NSIS installer. |
+| [`app/`](app/) | Tauri v2 desktop app with a classic download-manager layout, a queue, a clipboard watcher, the tray, a browser bridge, and an NSIS installer. |
 | [`extension/`](extension/) | Chrome MV3 extension. It puts a download button on videos and hands over downloads and magnet links. |
 | [`bench/`](bench/) | Speed benchmarks against curl, aria2 and IDM. |
 | [`RESEARCH.md`](RESEARCH.md) | Research notes and the roadmap. |
@@ -26,6 +26,8 @@ The installer packs in yt-dlp, gallery-dl, Deno and ffmpeg from a `tools/` folde
 ## Responsible use
 
 anydl is a general-purpose download manager. Download only content you own, content that is freely licensed, or content you otherwise have the right to save, and respect each site's terms. anydl doesn't break DRM: Netflix, Spotify and other Widevine-protected services are out of scope, and DRM-protected media is refused.
+
+anydl is an independent project, not affiliated with or endorsed by any site or product named in this repository. Internet Download Manager (IDM) is a trademark of Tonec Inc. It's named here only as a comparison point in the benchmarks and research notes.
 
 ## License
 

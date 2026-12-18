@@ -110,7 +110,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (url) send({ url, pageUrl, title: tab?.title, kind: info.menuItemId === 'media' ? 'video' : 'link', tabId: tab?.id });
 });
 
-/* ---- take over browser downloads, like IDM ---- */
+/* ---- take over browser downloads ---- */
 const handedOver = new Set();
 chrome.downloads.onCreated.addListener(async item => {
   const s = await settings();

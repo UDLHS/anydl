@@ -16,7 +16,7 @@ const USER_AGENTS: [&str; 2] = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 ];
 
-/// anydl: a fast, IDM-style downloader. Paste any link(s).
+/// anydl: a fast downloader. Paste any link(s).
 #[derive(Parser)]
 #[command(name = "anydl", version)]
 struct Cli {

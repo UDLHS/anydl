@@ -445,7 +445,7 @@ async function act(a){
     case 'dark': settings.dark=!settings.dark; applyTheme(); await call('save_settings',{s:settings}); return;
     case 'side': $('#side').style.display = $('#side').style.display==='none' ? '' : 'none'; return;
     case 'quit': return call('quit');
-    case 'ext': return message('Browser extension', `The anydl extension adds a <b>Download</b> button to the corner of videos, a right-click “Download with anydl” menu, and hands browser downloads to anydl like IDM.<br><br>Install it in Chrome or Edge:<br>1. Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>.<br>2. Click <b>Load unpacked</b> and pick the folder:<br><code style="user-select:text">D:\\My things\\downloader\\extension</code><br><br>anydl must be running for the extension to work.`);
+    case 'ext': return message('Browser extension', `The anydl extension adds a <b>Download</b> button to the corner of videos, a right-click “Download with anydl” menu, and hands browser downloads to anydl.<br><br>Install it in Chrome or Edge:<br>1. Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>.<br>2. Click <b>Load unpacked</b> and pick the folder:<br><code style="user-select:text">D:\\My things\\downloader\\extension</code><br><br>anydl must be running for the extension to work.`);
     case 'about': return message('About anydl', `<b>anydl</b> 0.1.0 — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`);
   }
   refresh();
@@ -533,7 +533,7 @@ on('tauri://drag-drop', ev=>{ const p = (ev.paths||[]).find(x=>/\.torrent$/i.tes
 on('ytdlp-updated', v=>toast('yt-dlp updated', `Now on ${v}, so video sites keep working.`, 'ok', [], 6000));
 on('clipboard-link', ev=>toast('Link copied', ev.url, '', [['Download', ()=>openInfo(ev.url), true]], 10000));
 on('external-link', ev=>{
-  // From the browser extension: straight to Download File Info, like IDM.
+  // From the browser extension: straight to Download File Info.
   openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url, ev);
 });
 on('job-finished', ev=>{ refresh();

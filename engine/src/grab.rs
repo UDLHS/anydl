@@ -1,4 +1,4 @@
-//! Site grabber (like IDM's): start at a page, follow its links page by page
+//! Site grabber: start at a page, follow its links page by page
 //! up to a depth, and collect every file of the wanted types on the way.
 //!
 //! Pages are only followed on the start site (when `same_site`); files are

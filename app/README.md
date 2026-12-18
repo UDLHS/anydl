@@ -1,6 +1,6 @@
 # anydl desktop app (phase 3) + browser extension (phase 4)
 
-An IDM-style download manager window on top of the anydl engine.
+A classic download-manager window on top of the anydl engine.
 
 ## Install it (phase 7)
 Run `app\src-tauri\target\release\bundle\nsis\anydl_0.1.0_x64-setup.exe`.
@@ -31,7 +31,7 @@ cd "D:\My things\downloader\app\src-tauri"; cargo build --release
 The first build takes about 8 minutes; later builds take about 2.
 
 ## What's in the window
-- **Toolbar like IDM:** Add URL, Resume, Stop, Stop All, Delete, Delete Done, Options, Start/Stop Queue, and a **paste box** (IDM doesn't have this).
+- **Toolbar:** Add URL, Resume, Stop, Stop All, Delete, Delete Done, Options, Start/Stop Queue, and a **paste box**.
 - **Category tree:** All Downloads → Compressed, Documents, Music, Programs, Video, Images. Also Unfinished, Finished, and the Main download queue. Files are saved into `Downloads\<category>`; turn this off in Options.
 - **Download File Info** before every download: title, thumbnail and **quality buttons (4K…360p, MP3, M4A)** for videos. Playlists, galleries and "page with many files" each get a tick-list.
 - **Status window** per download: speed, time left, connections, the per-connection segment bar and a speed graph. Pause/Resume keeps progress, even across app restarts.
@@ -60,7 +60,7 @@ Folder: `D:\My things\downloader\extension`
 3. Click **Load unpacked** and pick the `extension` folder.
 
 **What it does:**
-- A **"Download this video" button on the top-right corner of every video** while you hover or play it, like IDM. In feeds (Instagram, X, Facebook, Reddit) it sends the post's own link, not the feed page.
+- A **"Download this video" button on the top-right corner of every video** while you hover or play it. In feeds (Instagram, X, Facebook, Reddit) it sends the post's own link, not the feed page.
 - **YouTube playlists:** hovering a playlist card shows **Download playlist**. anydl lists every video with its length, and you tick the ones you want ("8 of 10 ticked"). On a video playing inside a playlist you get two buttons: **Download this video** and **Whole playlist**. Private lists (Watch later, Liked videos) work because your YouTube cookies come along.
 - **Right-click** menu: "Download with anydl" for links, videos, images and pages.
 - **Clicked magnet links go to anydl** (while it's running; otherwise your usual torrent app gets them).
@@ -71,5 +71,5 @@ Folder: `D:\My things\downloader\extension`
 The extension talks to the app on `http://127.0.0.1:47321`. Only browser extensions and local programs are accepted; web pages are refused (HTTP 403).
 
 ## Lab pages
-- `lab/idm-style.html`: the approved design demo.
+- `lab/classic-layout.html`: the approved design demo.
 - `lab/extension-test.html`: tests the video button without installing the extension. Serve the project folder and open the page.
