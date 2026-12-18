@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body{margin:0;width:290px;font:13px "Segoe UI",system-ui,sans-serif;color:#1c2026;background:#fff}
+  header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #e4e6ea}
+  header img{width:24px;height:24px} header b{font-size:15px}
+  .st{margin-left:auto;font-size:12px;display:flex;align-items:center;gap:5px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#aaa}
+  .on .dot{background:#2e9e4f} .off .dot{background:#d64545}
+  main{padding:8px 14px 12px}
+  label{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer}
+  label small{display:block;color:#6a7280;margin-top:2px}
+  input{margin-top:2px}
+  .hint{background:#fff4e0;border:1px solid #f0d49a;border-radius:6px;padding:8px 10px;margin:8px 0 0;display:none;line-height:1.45}
+</style>
+</head>
+<body>
+<header><img src="icons/32.png" alt=""><b>anydl</b><span class="st" id="st"><span class="dot"></span><span id="stText">checking…</span></span></header>
+<main>
+  <label><input type="checkbox" id="showButton"><span>Download button on videos<small>Shows on the corner of a video when you hover or play it.</small></span></label>
+  <label><input type="checkbox" id="takeOver"><span>Take over browser downloads<small>Files and magnet links you click in the browser go to anydl instead (only while anydl is running).</small></span></label>
+  <div class="hint" id="hint">The anydl app isn't running. Start it to download; the browser handles downloads until then.</div>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>
