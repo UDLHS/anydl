@@ -82,7 +82,7 @@ Typical real gain on cooperative servers is **3–5×** over a single connection
 
 ### Hard limits (stated up front)
 - **DRM content** (Netflix, Disney+, Prime Video, Spotify, Apple Music, Widevine/PlayReady streams) is out of scope. Breaking DRM is illegal in most countries (DMCA / similar laws), and no extractor supports it. The app should detect DRM and say so clearly instead of failing silently.
-- Everything else (public or your-own-login video, audio, software, installers, ads and creatives, streams) is fair game technically.
+- Everything else (public or your-own-login video, audio, software, installers, ads and creatives, streams) can be handled technically. Users are responsible for downloading only what they have the right to.
 
 ---
 
