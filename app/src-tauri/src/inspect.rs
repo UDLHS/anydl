@@ -1,8 +1,8 @@
 //! "What is this link?" — feeds the Download File Info dialog.
 
-use crate::jobs::{cookie_header_for, Manager, CHROME_UA};
+use crate::jobs::{credentials_from, Manager, CHROME_UA};
 use anydl::{engine, media, resolve, scan};
-use reqwest::header::{HeaderMap, HeaderValue, COOKIE, REFERER};
+use reqwest::header::{HeaderMap, HeaderValue, REFERER};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -83,15 +83,12 @@ fn site_of(u: &str) -> String {
     url::Url::parse(u).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default()
 }
 
-pub fn headers_for(url: &str, referer: Option<&str>, cookies: Option<&PathBuf>) -> HeaderMap {
+/// Plain headers (the page as Referer). Cookies travel separately, scoped
+/// per destination by the cookie store.
+pub fn headers_for(referer: Option<&str>) -> HeaderMap {
     let mut h = HeaderMap::new();
     if let Some(r) = referer.and_then(|r| HeaderValue::from_str(r).ok()) {
         h.insert(REFERER, r);
-    }
-    if let Some(c) = cookies.and_then(|p| cookie_header_for(p, url)) {
-        if let Ok(v) = HeaderValue::from_str(&c) {
-            h.insert(COOKIE, v);
-        }
     }
     h
 }
@@ -189,7 +186,8 @@ pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Opt
         };
     }
 
-    let headers = headers_for(url, referer, cookies);
+    let headers = headers_for(referer);
+    let creds = credentials_from(cookies.map(|p| p.as_path()));
     // Two identities, like the command line: some servers send browsers a
     // "your download starts in 5 seconds" page but a plain client the file;
     // others only serve browsers. Prefer whichever gives a real file.
@@ -197,7 +195,7 @@ pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Opt
     let mut first_err = None;
     for ua in [HONEST_UA, CHROME_UA] {
         let Ok(c) = engine::make_client(ua, None) else { continue };
-        match resolve::resolve_with(&c, url, &headers).await {
+        match resolve::resolve_auth(&c, url, &headers, &creds, ua).await {
             Ok(k @ resolve::Kind::Direct(_)) => {
                 kind = Some(k);
                 break;
@@ -221,7 +219,7 @@ pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Opt
             if let Ok(c) = engine::make_client(CHROME_UA, None) {
                 if let Ok(found) = scan::scan(&c, url).await {
                     if let Some(f) = found.iter().find(|f| name_from_url(&f.url) == want) {
-                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_with(&c, &f.url, &headers_for(&f.url,referer,cookies)).await {
+                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_auth(&c, &f.url, &headers, &creds, CHROME_UA).await {
                             return file_info(info, url);
                         }
                     }

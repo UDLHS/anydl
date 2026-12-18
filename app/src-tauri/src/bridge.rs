@@ -192,12 +192,20 @@ fn cookie_text(cookies: &[BrowserCookie]) -> String {
     s
 }
 
-pub fn cookie_session(dir: &Path, path: Option<&PathBuf>) -> anyhow::Result<Option<tempfile::TempPath>> {
+/// The decrypted cookies.txt of a link, in memory only.
+pub fn cookie_plain(dir: &Path, path: Option<&PathBuf>) -> anyhow::Result<Option<String>> {
     let Some(path) = path else { return Ok(None) };
     anyhow::ensure!(path.parent() == Some(dir.join("cookies").as_path()), "invalid cookie location");
-    let bytes = open(dir, "cookies", &fs::read(path)?)?;
+    Ok(Some(String::from_utf8(open(dir, "cookies", &fs::read(path)?)?)?))
+}
+
+/// A short-lived plaintext copy for external tools (yt-dlp, gallery-dl),
+/// which only read cookies from a file. Removed when dropped; leftovers from
+/// a crash are removed at the next start.
+pub fn cookie_session(dir: &Path, path: Option<&PathBuf>) -> anyhow::Result<Option<tempfile::TempPath>> {
+    let Some(bytes) = cookie_plain(dir, path)? else { return Ok(None) };
     let mut tmp = tempfile::Builder::new().prefix("session-").suffix(".txt").tempfile_in(dir.join("cookies"))?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(bytes.as_bytes())?;
     Ok(Some(tmp.into_temp_path()))
 }
 
@@ -270,6 +278,13 @@ pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
     }
     for e in fs::read_dir(folder)?.flatten() {
         let p = e.path();
+        if p.extension().is_some_and(|x| x == "bad") {
+            // Kept a week for anyone looking into it, then removed.
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 7 * 86400)) {
+                let _ = fs::remove_file(p);
+            }
+            continue;
+        }
         if p.extension().is_some_and(|x| x == "seen") {
             if e.metadata()?.modified()?.elapsed().is_ok_and(|age| age.as_secs() > 125) {
                 let _ = fs::remove_file(p);
@@ -280,7 +295,14 @@ pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
             continue;
         }
         let Some(token) = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok()) else { continue };
-        let inc: Incoming = serde_json::from_slice(&open(dir, "add", &fs::read(p)?)?)?;
+        // One unreadable message must not hide the others: move it aside.
+        let read = fs::read(&p).map_err(anyhow::Error::from).and_then(|b| open(dir, "add", &b));
+        let Some(inc) = read.ok().and_then(|plain| serde_json::from_slice::<Incoming>(&plain).ok()) else {
+            if p.exists() {
+                let _ = fs::rename(&p, p.with_extension("bad"));
+            }
+            continue;
+        };
         let cookies = (!inc.cookies.is_empty()).then(|| dir.join("cookies").join(format!("{token}.bin")));
         let referer = inc.referer.or_else(|| inc.page_url.clone());
         map.insert(token, External { referer, cookies });
@@ -502,5 +524,27 @@ mod tests {
         dismiss(dir, token).unwrap();
         assert!(accept(dir, &wire).is_err());
         assert!(pending(dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn damaged_inbox_message_does_not_hide_the_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let send = |url: &str| {
+            let body = serde_json::json!({"url": url, "sent": crate::jobs::now()});
+            accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).unwrap();
+        };
+        send("https://example.org/a");
+        std::fs::write(inbox(dir).join("5.msg"), b"garbage").unwrap();
+        // Valid encryption, invalid content.
+        std::fs::write(inbox(dir).join("6.msg"), seal(dir, "add", b"{not json").unwrap()).unwrap();
+        send("https://example.org/b");
+        let links = pending(dir).unwrap();
+        let mut urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
+        urls.sort();
+        assert_eq!(urls, ["https://example.org/a", "https://example.org/b"]);
+        assert!(inbox(dir).join("5.bad").exists() && inbox(dir).join("6.bad").exists());
+        assert!(!inbox(dir).join("5.msg").exists());
+        assert_eq!(pending(dir).unwrap().len(), 2);
     }
 }

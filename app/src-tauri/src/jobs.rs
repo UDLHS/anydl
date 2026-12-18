@@ -3,7 +3,7 @@
 use anydl::{engine, media, probe};
 use anyhow::Result;
 use indicatif::ProgressBar;
-use reqwest::header::{HeaderMap, HeaderValue, COOKIE, REFERER};
+use reqwest::header::{HeaderMap, HeaderValue, REFERER};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -72,6 +72,23 @@ pub struct Job {
     /// Torrents: the saved .torrent, so a restart needs no peers for the file list.
     #[serde(default)]
     pub source: Option<PathBuf>,
+    /// Random id this job writes into its partial file's sidecar: the proof,
+    /// when deleting, that a partial file is this job's and not another's.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// The name the engine reserved for this job (its partial files are
+    /// `<part>.anydl-part` and `<part>.anydl`); for torrents, the file or
+    /// folder this job created.
+    #[serde(default)]
+    pub part: Option<PathBuf>,
+}
+
+/// A new random job owner id (128 bits).
+pub fn new_owner() -> String {
+    use ring::rand::SecureRandom;
+    let mut b = [0u8; 16];
+    ring::rand::SystemRandom::new().fill(&mut b).expect("system random");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,6 +156,47 @@ pub struct Manager {
     dirty: Mutex<bool>,
     persistence: Mutex<()>,
     torrents: tokio::sync::OnceCell<anydl::torrent::Torrents>,
+    /// Problems found while loading, for the window to show once it is ready.
+    pub warnings: Mutex<Vec<String>>,
+    /// Files that must not be written this run (see `persist`).
+    jobs_read_only: bool,
+    settings_read_only: bool,
+    /// The list was reset or restored: cookie files it no longer names may
+    /// still belong to the damaged one, so keep them.
+    keep_cookies: bool,
+}
+
+/// Repairs a loaded download list: duplicate ids get new ones (both rows
+/// kept) and the next id is above every id in use.
+fn check_saved(s: &mut Saved) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut next = s.next_id.max(s.jobs.iter().map(|j| j.id + 1).max().unwrap_or(1));
+    let mut fixed = 0;
+    for j in &mut s.jobs {
+        if !seen.insert(j.id) {
+            j.id = next;
+            next += 1;
+            seen.insert(j.id);
+            fixed += 1;
+        }
+    }
+    s.next_id = next;
+    if fixed > 0 {
+        vec![format!("{fixed} downloads shared an id with another and were given new ones.")]
+    } else {
+        vec![]
+    }
+}
+
+fn check_settings(s: &mut Settings) -> Vec<String> {
+    let before = (s.max_conns, s.max_parallel);
+    s.max_conns = s.max_conns.clamp(1, 256);
+    s.max_parallel = s.max_parallel.clamp(1, 256);
+    if before != (s.max_conns, s.max_parallel) {
+        vec!["Some settings were out of range and were reset to the nearest allowed value.".into()]
+    } else {
+        vec![]
+    }
 }
 
 pub fn now() -> u64 {
@@ -157,43 +215,19 @@ impl Manager {
 
     pub fn new(app: AppHandle, data_dir: PathBuf) -> Result<Arc<Manager>> {
         std::fs::create_dir_all(&data_dir)?;
-        // A damaged file must not keep the app from opening: set it aside
-        // (never delete it), start fresh, and tell the user once the window is up.
-        let mut warnings = vec![];
-        let load = |path: PathBuf| -> Result<Option<Vec<u8>>> {
-            if !path.try_exists()? {
-                return Ok(None);
-            }
-            Ok(Some(std::fs::read(&path)?))
-        };
-        fn parse<T: serde::de::DeserializeOwned + Default>(path: &Path, bytes: Option<Vec<u8>>, warnings: &mut Vec<String>) -> T {
-            let Some(bytes) = bytes else { return T::default() };
-            match serde_json::from_slice(&bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    let aside = path.with_extension(format!("broken-{}.json", now()));
-                    let kept = std::fs::rename(path, &aside).is_ok();
-                    warnings.push(format!(
-                        "{} was damaged ({e}), so anydl started with a fresh one. {}",
-                        path.file_name().unwrap_or_default().to_string_lossy(),
-                        if kept { format!("The old file was kept as {}.", aside.display()) } else { "The old file was left in place.".into() }
-                    ));
-                    T::default()
-                }
-            }
-        }
+        // A damaged file must not keep the app from opening, and must never
+        // be lost: see `persist`.
         let (sp, dp) = (data_dir.join("settings.json"), data_dir.join("downloads.json"));
-        let settings: Settings = parse(&sp, load(sp.clone())?, &mut warnings);
-        let mut saved: Saved = parse(&dp, load(dp.clone())?, &mut warnings);
-        if !warnings.is_empty() {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await; // let the window load
-                let _ = app.emit("startup-warning", warnings.join("\n\n"));
-            });
-        }
+        let ops = crate::persist::RealOps;
+        let settings = crate::persist::load(&sp, &ops, now(), check_settings);
+        let list = crate::persist::load(&dp, &ops, now(), check_saved);
+        let warnings: Vec<String> = settings.warnings.into_iter().chain(list.warnings).collect();
+        let (settings_read_only, jobs_read_only, keep_cookies) = (settings.read_only, list.read_only, list.recovered);
+        let (settings, mut saved): (Settings, Saved) = (settings.value, list.value);
         // Anything running when the app closed is now paused.
         for j in &mut saved.jobs {
+            // Jobs from 0.1.1 and earlier: they adopt their partial on next start.
+            j.owner.get_or_insert_with(new_owner);
             if j.status == Status::Done {
                 j.cookies = None;
             }
@@ -214,6 +248,10 @@ impl Manager {
             dirty: Mutex::new(true),
             persistence: Mutex::new(()),
             torrents: tokio::sync::OnceCell::new(),
+            warnings: Mutex::new(warnings),
+            jobs_read_only,
+            settings_read_only,
+            keep_cookies,
         }))
     }
 
@@ -245,7 +283,11 @@ impl Manager {
             (1..=256).contains(&s.max_conns) && (1..=256).contains(&s.max_parallel),
             "Invalid connection or queue limit"
         );
-        crate::bridge::atomic(&self.data_dir.join("settings.json"), &serde_json::to_vec_pretty(&s)?)?;
+        anyhow::ensure!(
+            !self.settings_read_only,
+            "Settings are read-only this time (see the message shown at start), so they were not saved."
+        );
+        crate::bridge::atomic(&self.data_dir.join("settings.json"), &crate::persist::to_json(&s)?)?;
         let limit_changed = self.settings.lock().unwrap().speed_limit_kb != s.speed_limit_kb;
         if limit_changed {
             *self.global.lock().unwrap() = global_for(&s); // applies to downloads started from now on
@@ -269,7 +311,13 @@ impl Manager {
             let next = self.next_id.lock().unwrap();
             Saved { jobs: self.jobs.lock().unwrap().clone(), next_id: *next }
         };
-        crate::bridge::atomic(&self.data_dir.join("downloads.json"), &serde_json::to_vec_pretty(&saved)?)?;
+        if self.jobs_read_only {
+            return Ok(());
+        }
+        crate::bridge::atomic(&self.data_dir.join("downloads.json"), &crate::persist::to_json(&saved)?)?;
+        if self.keep_cookies {
+            return Ok(());
+        }
         // Playlist entries can share a cookie file. Only collect unreferenced
         // sessions after the new queue has reached disk.
         let external = crate::bridge::externals().lock().unwrap();
@@ -325,6 +373,7 @@ impl Manager {
         job.id = *next;
         *next += 1;
         job.added = now();
+        job.owner.get_or_insert_with(new_owner);
         job.status = if start { Status::Queued } else { Status::Later };
         let id = job.id;
         self.jobs.lock().unwrap().insert(0, job);
@@ -421,17 +470,17 @@ impl Manager {
             *jobs = keep;
             gone
         };
+        let others: Vec<String> = self.jobs.lock().unwrap().iter().map(|j| j.url.clone()).collect();
         for j in removed {
             if j.kind == Kind::File && j.status != Status::Done {
-                remove_partials(j.clone());
+                remove_partials(j.clone(), others.contains(&j.url));
             }
             if delete_files {
-                if let Some(p) = &j.path {
+                if j.kind == Kind::Torrent {
+                    remove_torrent_files(&j);
+                } else if let Some(p) = &j.path {
                     if p.is_file() {
                         let _ = std::fs::remove_file(p);
-                    } else if j.kind == Kind::Torrent && p.is_dir() && *p == j.dir.join(&j.name) {
-                        // The torrent's own folder, which anydl made.
-                        let _ = std::fs::remove_dir_all(p);
                     }
                 }
             }
@@ -491,6 +540,9 @@ impl Manager {
                 let mut jobs = self.jobs.lock().unwrap();
                 for j in jobs.iter_mut().filter(|j| j.status == Status::Running) {
                     if let Some(l) = live.get(&j.id) {
+                        if j.part.is_none() {
+                            j.part = l.path.lock().unwrap().clone();
+                        }
                         let total = l.total.load(SeqCst);
                         if total > 0 {
                             j.size = total;
@@ -515,10 +567,16 @@ impl Manager {
             if live.cancelled() {
                 return Err(engine::Paused.into());
             }
-            let session = crate::bridge::cookie_session(&self.data_dir, job.cookies.as_ref())?;
+            // Direct downloads keep cookies in memory; external tools need a file.
+            let (session, creds) = if job.kind == Kind::File {
+                let text = crate::bridge::cookie_plain(&self.data_dir, job.cookies.as_ref())?;
+                (None, text.map(|t| anydl::auth::Credentials::from_netscape(&t)).unwrap_or_default())
+            } else {
+                (crate::bridge::cookie_session(&self.data_dir, job.cookies.as_ref())?, Default::default())
+            };
             let mut task = job.clone();
             task.cookies = session.as_ref().map(|p| p.to_path_buf());
-            self.download(&task, &live).await
+            self.download(&task, creds, &live).await
         }
         .await;
         // The site changed under yt-dlp: get a newer one and try once more.
@@ -573,20 +631,16 @@ impl Manager {
         if let Some(r) = job.referer.as_deref().and_then(|r| HeaderValue::from_str(r).ok()) {
             h.insert(REFERER, r);
         }
-        if let Some(c) = job.cookies.as_deref().and_then(|p| cookie_header_for(p, &job.url)) {
-            if let Ok(v) = HeaderValue::from_str(&c) {
-                h.insert(COOKIE, v);
-            }
-        }
         h
     }
 
-    async fn download(&self, job: &Job, live: &Arc<engine::Live>) -> Result<PathBuf> {
+    async fn download(&self, job: &Job, creds: anydl::auth::Credentials, live: &Arc<engine::Live>) -> Result<PathBuf> {
         let s = self.settings();
         let global = self.global.lock().unwrap().clone();
         let opts = engine::Options {
             max_conns: s.max_conns.max(1),
             user_agent: CHROME_UA.into(),
+            owner: job.owner.clone(),
             live: Some(live.clone()),
             ..Default::default()
         };
@@ -600,7 +654,7 @@ impl Manager {
                 let mut last_err = None;
                 for ua in [CHROME_UA, concat!("anydl/", env!("CARGO_PKG_VERSION"))] {
                     let client = engine::make_client(ua, None)?;
-                    match probe::probe_with(&client, &job.url, &headers).await {
+                    match probe::probe_auth(&client, &job.url, &headers, &creds, ua).await {
                         Ok(info) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
                             last_err = Some(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
@@ -617,7 +671,7 @@ impl Manager {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));
                 };
                 self.update(job.id, |j| j.resumable = info.ranges && info.validator().is_some());
-                let opts = engine::Options { headers, user_agent: ua.to_string(), ..opts };
+                let opts = engine::Options { headers, credentials: creds, user_agent: ua.to_string(), ..opts };
                 let out = engine::download(&client, &info, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
                 Ok(out.path)
             }
@@ -627,7 +681,9 @@ impl Manager {
                     Some(p) if p.is_file() => p.display().to_string(),
                     _ => job.url.clone(),
                 };
-                t.download(&src, &job.dir, job.files.clone(), live.clone()).await
+                // Never started before: it must not write into existing files.
+                let fresh = job.part.is_none() && job.done == 0;
+                t.download(&src, &job.dir, job.files.clone(), fresh, live.clone()).await
             }
             Kind::Media | Kind::Images => {
                 let tools = self.tools.as_ref().ok_or_else(|| anyhow::anyhow!("yt-dlp not found in the tools folder"))?;
@@ -651,40 +707,57 @@ impl Manager {
 }
 
 /// The partial files (`.anydl-part` + `.anydl`) a removed download left.
-/// A matching name alone doesn't prove ownership (another job or download
-/// may use it), so only sidecars recording this job's own link qualify.
-fn owned_partials(j: &Job) -> Vec<(PathBuf, PathBuf)> {
+/// Only files whose sidecar carries this job's owner id are its own. Jobs
+/// from before owner ids (no `part` recorded) fall back to the link the
+/// sidecar records, and only when no other job in the list has that link.
+fn owned_partials(j: &Job, link_shared: bool) -> Vec<(PathBuf, PathBuf)> {
+    let pair = |n: &Path| {
+        let mut part = n.as_os_str().to_owned();
+        part.push(".anydl-part");
+        let mut side = n.as_os_str().to_owned();
+        side.push(".anydl");
+        (PathBuf::from(part), PathBuf::from(side))
+    };
+    if let (Some(name), Some(owner)) = (&j.part, &j.owner) {
+        let (part, side) = pair(name);
+        return match anydl::meta::Meta::load(&side) {
+            Some(m) if m.owner.as_deref() == Some(owner.as_str()) => vec![(part, side)],
+            _ => vec![],
+        };
+    }
+    if link_shared {
+        return vec![];
+    }
     let Ok(link) = url::Url::parse(&j.url).map(|u| u.to_string()) else { return vec![] };
     let name = anydl::probe::sanitize_filename(&j.name);
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name.as_str(), ""),
     };
-    // The engine adds " (1)", " (2)"... when the plain name is taken.
     (0..=20)
-        .map(|i| if i == 0 { name.clone() } else { format!("{stem} ({i}){ext}") })
-        .filter_map(|n| {
-            let side = j.dir.join(format!("{n}.anydl"));
-            let meta = anydl::meta::Meta::load(&side)?;
-            (meta.origin.as_deref().unwrap_or(&meta.url) == link).then(|| (j.dir.join(format!("{n}.anydl-part")), side))
+        .map(|i| j.dir.join(if i == 0 { name.clone() } else { format!("{stem} ({i}){ext}") }))
+        .filter(|n| {
+            anydl::meta::Meta::load(&pair(n).1)
+                .is_some_and(|m| m.owner.is_none() && m.origin.as_deref().unwrap_or(&m.url) == link)
         })
+        .take(1) // only one can be proven the job's; leave any others
+        .map(|n| pair(&n))
         .collect()
 }
 
 /// Delete them in the background: the paused engine may still hold the
 /// partial file open (and locked) for a moment.
-fn remove_partials(j: Job) {
+fn remove_partials(j: Job, link_shared: bool) {
+    let found = owned_partials(&j, link_shared);
     std::thread::spawn(move || {
+        let mut left = found;
         for _ in 0..10 {
             std::thread::sleep(Duration::from_millis(500));
-            let left: Vec<_> = owned_partials(&j)
-                .into_iter()
-                .filter(|(part, side)| {
-                    let part_gone = std::fs::remove_file(part).is_ok() || !part.exists();
-                    // Keep the sidecar until the data is gone, so a retry can still prove ownership.
-                    !(part_gone && (std::fs::remove_file(side).is_ok() || !side.exists()))
-                })
-                .collect();
+            left.retain(|(part, side)| {
+                let part_gone = std::fs::remove_file(part).is_ok() || !part.exists();
+                // Keep the sidecar until the data is gone, so a retry can still prove ownership.
+                !(part_gone && (std::fs::remove_file(side).is_ok() || !side.exists()))
+            });
             if left.is_empty() {
                 return;
             }
@@ -692,38 +765,34 @@ fn remove_partials(j: Job) {
     });
 }
 
-/// Build a Cookie header for `url` from a Netscape cookies.txt.
-pub fn cookie_header_for(path: &Path, url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    let text = std::fs::read_to_string(path).ok()?;
-    let pairs: Vec<String> = text
-        .lines()
-        .filter(|l| !l.starts_with('#') || l.starts_with("#HttpOnly_"))
-        .filter_map(|l| {
-            let f: Vec<&str> = l.trim_start_matches("#HttpOnly_").split('\t').collect();
-            if f.len() < 7 {
-                return None;
-            }
-            let domain = f[0].trim_start_matches('.').to_ascii_lowercase();
-            if domain.is_empty() || (host != domain && (f[1] != "TRUE" || !host.ends_with(&format!(".{domain}")))) {
-                return None;
-            }
-            if f[3] == "TRUE" && url.scheme() != "https" {
-                return None;
-            }
-            let exp = f[4].parse::<u64>().ok()?;
-            if exp != 0 && exp <= now() {
-                return None;
-            }
-            let suffix = url.path().strip_prefix(f[2])?;
-            if !suffix.is_empty() && !f[2].ends_with('/') && !suffix.starts_with('/') {
-                return None;
-            }
-            Some(format!("{}={}", f[5], f[6]))
-        })
-        .collect();
-    (!pairs.is_empty()).then(|| pairs.join("; "))
+/// The files a removed torrent wrote, as its saved .torrent lists them. Never
+/// removes a folder that still holds anything else.
+fn remove_torrent_files(j: &Job) {
+    let Some(bytes) = j.source.as_ref().and_then(|s| std::fs::read(s).ok()) else { return };
+    let Ok((name, multi, files)) = anydl::torrent::files_of(&bytes) else { return };
+    let base = if multi { j.part.clone().unwrap_or_else(|| j.dir.join(&name)) } else { j.dir.clone() };
+    let mut dirs = std::collections::BTreeSet::new();
+    for f in &files {
+        let p = base.join(f);
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+        let mut d = p.parent();
+        while let Some(x) = d.filter(|x| x.starts_with(&base) && *x != j.dir) {
+            dirs.insert(x.to_path_buf());
+            d = x.parent();
+        }
+    }
+    // Deepest first; remove_dir fails (harmlessly) on a folder that isn't empty.
+    for d in dirs.iter().rev() {
+        let _ = std::fs::remove_dir(d);
+    }
+}
+
+/// Browser cookies from a (decrypted, session-only) Netscape cookies.txt,
+/// each keeping its domain, path, Secure flag and expiry.
+pub fn credentials_from(path: Option<&Path>) -> anydl::auth::Credentials {
+    path.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| anydl::auth::Credentials::from_netscape(&t)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -755,11 +824,14 @@ mod tests {
             resumable: true,
             files: None,
             source: None,
+            owner: None,
+            part: None,
         };
         let sidecar = |name: &str, origin: &str| {
             anydl::meta::Meta {
                 url: format!("{origin}?sig=x"),
                 origin: Some(origin.into()),
+                owner: None,
                 sha256: None,
                 total: 4,
                 etag: Some("\"v\"".into()),
@@ -773,14 +845,95 @@ mod tests {
         // Same name, other link: another download's data. "(1)": this job's.
         sidecar("setup.exe", "https://other.example/setup.exe");
         sidecar("setup (1).exe", "https://example.org/setup.exe");
-        let mine = owned_partials(&job("https://example.org/setup.exe"));
+        let mine = owned_partials(&job("https://example.org/setup.exe"), false);
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].0, dir.path().join("setup (1).exe.anydl-part"));
-        assert!(owned_partials(&job("https://nobody.example/setup.exe")).is_empty());
+        assert!(owned_partials(&job("https://nobody.example/setup.exe"), false).is_empty());
+        // Another job in the list has the same link: neither can prove it.
+        assert!(owned_partials(&job("https://example.org/setup.exe"), true).is_empty());
+
+        // With an owner id: only the exact reserved name, only with our id,
+        // whatever its suffix (here " (37)", beyond any guessed range).
+        let owned = |name: &str, owner: Option<&str>| {
+            let m = anydl::meta::Meta {
+                url: "https://example.org/setup.exe".into(),
+                origin: None,
+                owner: owner.map(String::from),
+                sha256: None,
+                total: 4,
+                etag: Some("\"v\"".into()),
+                last_modified: None,
+                segs: vec![],
+            };
+            m.save(&dir.path().join(format!("{name}.anydl"))).unwrap();
+            std::fs::write(dir.path().join(format!("{name}.anydl-part")), b"data").unwrap();
+        };
+        owned("setup (37).exe", Some("job-a"));
+        owned("setup (38).exe", Some("job-b"));
+        let mut a = job("https://example.org/setup.exe");
+        a.owner = Some("job-a".into());
+        a.part = Some(dir.path().join("setup (37).exe"));
+        assert_eq!(owned_partials(&a, true), [(dir.path().join("setup (37).exe.anydl-part"), dir.path().join("setup (37).exe.anydl"))]);
+        a.part = Some(dir.path().join("setup (38).exe")); // someone else's file now
+        assert!(owned_partials(&a, false).is_empty());
     }
 
     #[test]
-    fn respects_cookie_scope() {
+    fn removing_a_torrent_keeps_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // A two-file torrent "pack": a.txt and sub/b.txt.
+        let s = |x: &str| format!("{}:{x}", x.len());
+        let files = format!("d6:lengthi1e4:pathl{}eed6:lengthi1e4:pathl{}{}ee", s("a.txt"), s("sub"), s("b.txt"));
+        let t = format!("d4:infod5:filesl{files}e4:name{}12:piece lengthi16384e6:pieces20:{}ee", s("pack"), "x".repeat(20));
+        let src = dir.path().join("pack.torrent");
+        std::fs::write(&src, t).unwrap();
+        let pack = dir.path().join("pack");
+        std::fs::create_dir_all(pack.join("sub")).unwrap();
+        for f in ["a.txt", "sub/b.txt", "notes.txt", "sub/mine.doc"] {
+            std::fs::write(pack.join(f), b"x").unwrap();
+        }
+        let mut j = Job {
+            id: 1,
+            url: "magnet:?xt=urn:btih:x".into(),
+            kind: Kind::Torrent,
+            name: "pack".into(),
+            dir: dir.path().into(),
+            path: Some(pack.clone()),
+            category: String::new(),
+            size: 0,
+            done: 0,
+            status: Status::Done,
+            error: None,
+            quality: None,
+            audio: None,
+            site: String::new(),
+            description: String::new(),
+            referer: None,
+            cookies: None,
+            added: 0,
+            finished: None,
+            resumable: true,
+            files: None,
+            source: Some(src.clone()),
+            owner: None,
+            part: None,
+        };
+        remove_torrent_files(&j);
+        assert!(!pack.join("a.txt").exists() && !pack.join("sub/b.txt").exists());
+        assert!(pack.join("notes.txt").exists() && pack.join("sub/mine.doc").exists(), "unrelated files removed");
+        // Once only its own files are left, the folders go too.
+        std::fs::write(pack.join("a.txt"), b"x").unwrap();
+        std::fs::write(pack.join("sub/b.txt"), b"x").unwrap();
+        std::fs::remove_file(pack.join("notes.txt")).unwrap();
+        std::fs::remove_file(pack.join("sub/mine.doc")).unwrap();
+        j.part = Some(pack.clone());
+        remove_torrent_files(&j);
+        assert!(!pack.exists());
+        assert!(src.exists() && dir.path().exists());
+    }
+
+    #[test]
+    fn reads_scoped_cookies_from_the_session_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.txt");
         std::fs::write(
@@ -792,11 +945,15 @@ mod tests {
             ),
         )
         .unwrap();
-        let header = |url| cookie_header_for(&path, url);
-        assert_eq!(header("https://example.org/account/file").unwrap(), "session=x; language=en");
-        for url in ["http://example.org/account", "https://sub.example.org/account", "https://example.org/accounts"] {
-            assert_eq!(header(url).unwrap(), "language=en");
+        let c = credentials_from(Some(&path));
+        let header = |u: &str| c.cookie_header(&url::Url::parse(u).unwrap()).unwrap_or_default();
+        let has = |u: &str, n: &str| header(u).split("; ").any(|p| p.starts_with(n));
+        assert!(has("https://example.org/account/file", "session=") && has("https://example.org/account/file", "language="));
+        for u in ["http://example.org/account", "https://sub.example.org/account", "https://example.org/accounts"] {
+            assert!(!has(u, "session=") && has(u, "language="), "{u}");
         }
-        assert!(header("https://otherexample.org/account").is_none());
+        assert!(header("https://otherexample.org/account").is_empty());
+        assert!(!has("https://example.org/", "stale="));
+        assert!(credentials_from(None).cookie_header(&url::Url::parse("https://example.org/").unwrap()).is_none());
     }
 }

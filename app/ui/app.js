@@ -478,7 +478,7 @@ async function act(a){
       const code=await call('pairing_code');
       return message('Browser extension', `Load the <b>extension</b> folder using Load unpacked in Chrome or Edge. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
     }
-    case 'about': return message('About anydl', `<b>anydl</b> 0.1.1 — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`);
+    case 'about': return call('app_version').catch(()=>'').then(v=>message('About anydl', `<b>anydl</b> ${esc(String(v))} — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`));
   }
   refresh();
 }
@@ -567,7 +567,8 @@ on('clipboard-link', ev=>toast('Link copied', ev.url, '', [['Download', ()=>open
 let checkingInbox=false;
 function saveError(e){message('Could not save',esc(String(e)))}
 on('save-error',saveError);
-on('startup-warning',w=>message('Download list reset',esc(String(w)).replace(/\n/g,'<br>')));
+// Load problems are kept until the window asks, so none is missed.
+async function startupWarnings(){ try { const w=await call('startup_warnings'); if(w && w.length) message('Your files were checked',w.map(x=>esc(String(x))).join('<br><br>')); } catch(e){} }
 async function checkInbox(){
   if(!T || checkingInbox || pending || $$('.dlg.show').some(d=>d.id!=='dProg')) return;
   checkingInbox=true;
@@ -592,6 +593,7 @@ on('job-finished', ev=>{ refresh();
   const t = await call('tools_status').catch(()=>null);
   if(t) $('#sTools').innerHTML = t.ytdlp ? '' : '<span class="err">yt-dlp missing: video sites won\'t work</span>';
   await refresh(); setInterval(refresh, 500);
+  await startupWarnings();
   // Started by clicking a magnet link or opening a .torrent file.
   const first = await call('startup_link').catch(()=>null);
   if(first) openInfo(first);

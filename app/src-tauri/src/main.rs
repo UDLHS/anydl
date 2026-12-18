@@ -6,6 +6,7 @@ mod bridge;
 mod grab;
 mod inspect;
 mod jobs;
+mod persist;
 mod updater;
 
 use jobs::{Job, Kind, Manager, Settings, Status};
@@ -22,6 +23,18 @@ type M<'a> = State<'a, Arc<Manager>>;
 #[tauri::command]
 fn list_downloads(m: M) -> Vec<jobs::JobView> {
     m.list()
+}
+
+/// The one version number (from Cargo.toml) the window shows.
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Problems found while loading, handed over once (the window asks when ready).
+#[tauri::command]
+fn startup_warnings(m: M) -> Vec<String> {
+    std::mem::take(&mut *m.warnings.lock().unwrap())
 }
 
 #[tauri::command]
@@ -146,6 +159,8 @@ fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) 
         resumable: r.resumable,
         files: r.files.clone(),
         source: r.source.as_ref().map(PathBuf::from),
+        owner: None,
+        part: None,
     }
 }
 
@@ -450,6 +465,8 @@ fn main() {
             dismiss_link,
             pairing_code,
             list_downloads,
+            startup_warnings,
+            app_version,
             get_settings,
             save_settings,
             dir_for,
