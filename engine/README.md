@@ -50,7 +50,7 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Mirrors** — eligible public HTTPS downloads can use up to four additional servers after discovering a SHA-256 digest through a same-origin Metalink response. Candidate size and prefix checks filter out obvious mismatches. The engine verifies the full digest before publishing a mixed-source file.
 - **Checksum:** when the site publishes a SHA-256 (Metalink), the finished file is checked against it. If the check fails, the file is deleted.
 - **Per-site memory:** the best connection count for each server is saved in `%LOCALAPPDATA%\anydl\hosts.json` for 30 days, so the next download starts at full speed instead of ramping up.
-- **Expired links:** signed download links (CDNs, file hosts) stop working after a while. On a 403 or 404, anydl asks the original link for a fresh one and carries on.
+- **Expired links:** signed download links (CDNs, file hosts) stop working after a while. On a 403 or 404, anydl asks the original link for a fresh one and carries on, but only if the fresh link is the same file: same size and strong validator, and the same host, port and path with only the signature changed.
 - Cookies are never sent to mirrors, and logged-in downloads don't use mirrors.
 - `anydl --info <link>` lists the mirrors found and the published checksum.
 - **Not done:** HTTP/2 and HTTP/3. A single file over several HTTP/1.1 connections is already as fast as HTTP/2. HTTP/3 support in reqwest is still experimental.
@@ -62,7 +62,9 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Keep-alive chunks:** each connection asks for about 4 s of data at a time and reuses the same connection, so splitting never drops a connection.
 - **Handles "too busy" replies:** on a 429/503 it drops to what the server tolerates and honors `Retry-After`, then probes back up by one connection every 5 s.
 - **Writes straight into the final file** (sparse on NTFS). There's no "assembling" step at the end.
-- **Resume** checks the original and final URLs, length, byte partition and validators. Segmented transfers require a strong ETag or an eligible Last-Modified date. A conflicting or unverifiable partial is preserved, and a separate file is created with a numbered suffix. Do not manually edit partials or sidecars.
+- **Resume** checks the original and final URLs, length, byte partition and validators. Segmented transfers require a strong ETag or an eligible Last-Modified date. The final URL must be the same, or differ only in a signed link's signature parameters with the same strong ETag (an ETag only identifies a version of one resource, RFC 9110 §8.8.3). A conflicting or unverifiable partial is preserved, and a separate file is created with a numbered suffix. Do not manually edit partials or sidecars.
+- **Credentials stay with their site.** Authorization and Proxy-Authorization go only to the origin they were given for; cookies follow RFC 6265 domain, path, Secure and expiry rules for every request. Worker connections never follow redirects: a link that starts redirecting mid-download goes through the same identity check as a refresh.
+- **Checkpoints:** received data is written at least every second and progress saved every second while it arrives, so a hard kill loses about one to two seconds of transfer.
 - **Finds links anywhere:** pasted text, clipboard or files.
 - **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet. Pages and streams arrive in phase 2, and torrents in the torrent phase.
 - **Uses Windows' own TLS (Schannel)**, like curl and Edge. It identifies honestly first and uses a browser user agent only if the server refuses.
@@ -72,7 +74,8 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - `src/resolve.rs`: pulls links out of text and decides what each one is
 - `src/probe.rs`: size, range support and file name
 - `src/engine.rs`: segment scheduler, workers, controller, disk writes
-- `src/meta.rs`: resume file
+- `src/meta.rs`: resume file and resource identity
+- `src/auth.rs`: credentials and per-request cookie scoping
 
 ## Reliability checks
 
@@ -84,6 +87,9 @@ cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 node --test tests/handoff.cjs
 cargo build --locked --release --manifest-path engine/Cargo.toml
 node --test tests/recovery.cjs
+node bench/local.cjs --label mine
 ~~~
+
+`bench/local.cjs` serves deterministic data from a local server (with ranges, without ranges, with 40 ms latency, and throttled to 4 MB/s per connection) at 100 KB to 100 MB, runs anydl and curl in a shuffled order after a discarded warm-up, checks every output's SHA-256 against the source, and writes a JSON report to `bench/results/`. `--baseline <older anydl.exe>` adds the same runs with another build, for before/after comparisons. `--quick` skips 100 MB. No internet traffic.
 
 For repeatable timing, build the release CLI, then run the benchmark script with the desired URLs and round count. For example, use **-Rounds 10 -SkipIdm** to run ten randomized rounds without launching IDM. Each tool downloads the file once per round. The report includes medians for successful trials and compares SHA-256 values against the first successful result. This checks agreement between tools. It does not authenticate the source.

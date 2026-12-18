@@ -4,12 +4,14 @@
 
 | Area | Check | Result |
 |---|---|---|
-| Engine library and CLI | 18 Rust unit tests covering parsing, validators, output publication and existing functionality | Passed |
-| HTTP transfers | 8 integration tests using a local range server | Passed |
-| Desktop | 3 Rust tests covering cookie scope, ownership of partial files, encrypted storage, receipt validation, replay rejection and recovery of the pending request | Passed |
+| Engine library and CLI | 27 Rust unit tests: parsing, validators, cookie scoping, resource identity, torrent names, yt-dlp update rollback | Passed |
+| HTTP transfers | 26 integration tests on local servers: credentials (7), resume identity (11), integrity (8) | Passed |
+| Desktop | 14 Rust tests: scoped cookies, ownership of partials and torrent files, damaged-file recovery, inbox, encrypted storage, version consistency | Passed |
 | Browser handover | 8 Node tests using mocked Chrome events and Web Crypto | Passed |
-| Abrupt shutdown | Terminated a release CLI child process after a nonzero checkpoint, then resumed against the same local server | Passed |
-| Benchmark script | Two rounds each of curl, fixed 16 and adaptive mode against a 2 MiB local fixture | All six matched the independently calculated SHA-256 |
+| Abrupt shutdown | A release CLI child process killed at 10 %, 40 % and 75 %, then resumed | Passed; 0.8–1.3 s of transfer lost |
+| Local benchmark | 240 runs of 0.1.1, 0.1.2 and curl, 100 KB to 100 MB, four server behaviours | All matched the source SHA-256 |
+
+Numbers for 0.1.2 (2026-12-18). See [REVIEW-0.1.2.md](REVIEW-0.1.2.md) for every finding, its cause, the fix and the test that proves it.
 
 ### File integrity
 
@@ -34,7 +36,7 @@ For this small localhost fixture, median elapsed time was 0.123 s for curl, 0.67
 A second review of the changes above found four problems. Each is now fixed.
 
 - **Signed links.** Resume no longer requires the same final URL. GitHub and S3 links change once they expire, while the file behind them stays the same. A sidecar now matches on the original link plus a strong validator, and `If-Range` still guards every request. New test: `refreshed_signed_url_resumes`. It failed before the fix and passes after it. Test data is now position-dependent, so bytes written at the wrong offset are detected.
-- **Same-site redirects.** Credentials now follow a redirect when it stays on the same host and port. An HTTP-to-HTTPS upgrade also keeps them. Credentials are dropped once the link leaves the site. New test: `credentials_stay_on_one_site`.
+- **Same-site redirects.** Credentials now follow a redirect when it stays on the same host and port. An HTTP-to-HTTPS upgrade also keeps them. Credentials are dropped once the link leaves the site. (0.1.2 replaced this with per-request cookie scoping and per-destination headers; see below.)
 - **Deleted downloads.** Deleting an unfinished file job removes its `.anydl-part` and `.anydl`, but only when the sidecar records the job's own link. New test: `removes_only_its_own_partials`.
 - **Damaged settings or download list.** A damaged `downloads.json` or `settings.json` is renamed to `*.broken-<time>.json`, and the app starts with a fresh file and tells the user. Before this fix, the app would not open.
 
@@ -50,13 +52,18 @@ Checked on real servers:
 - Google, GitHub, VideoLAN, Node.js, Python, GNU, Blender, Microsoft and kernel.org all return a validator, so these downloads keep using multiple connections.
 - A GitHub download killed midway resumed at 4.5%, and its SHA-256 matched the published checksum.
 
-A hard kill can still lose up to 1 MiB per connection plus about 4 s of data, because that much is buffered and not yet checkpointed.
+In 0.1.1 a hard kill could lose up to 1 MiB per connection plus about 4 s of data. 0.1.2 writes and checkpoints every second.
+
+### Third review (0.1.2)
+
+An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed link kept sending the old Cookie and Authorization headers to wherever it now pointed (including another host or port), and resume could join bytes from a different resource behind the same link. It also confirmed unscoped cookies, unsafe deletion of partials and torrent folders, loss of a damaged download list, a blocking inbox message, torrent names that could leave the download folder, slow checkpoints and a 500 ms completion delay. All are fixed with tests that fail on 0.1.1. Details: [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
 
 ## Remaining validation
 
 - Run the installed app with a real paired browser, including browser restart, multiple simultaneous requests and login-required media.
-- Test live torrent and media workflows, interrupted tool updates and rollback with a disposable tool directory.
+- Test live torrent and media workflows. (yt-dlp update rollback is now tested with a stand-in yt-dlp in a temporary folder.)
+- Test HTTPS end to end: the HTTPS downgrade rules are covered by unit tests only.
 - Exercise disk-full, disconnected external drive, file locks, sleep and wake, and power loss on a test machine. The process interruption test does not simulate a power cut.
-- Measure sustained CPU, memory, disk and network use, and repeat controlled comparisons with IDM, aria2 and browsers. No adaptive tuning decision was made from localhost timings.
+- Measure sustained CPU, memory, disk and network use over long real downloads, and repeat controlled comparisons with IDM, aria2 and browsers. No adaptive tuning decision was made from localhost timings.
 
 See [test commands](engine/README.md#reliability-checks) and [installation and recovery](app/README.md).

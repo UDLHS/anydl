@@ -3,7 +3,7 @@
 A classic download-manager window on top of the anydl engine.
 
 ## Install it (phase 7)
-Run `app\src-tauri\target\release\bundle\nsis\anydl_0.1.1_x64-setup.exe`.
+Run `app\src-tauri\target\release\bundle\nsis\anydl_<version>_x64-setup.exe` (the version is in `engine/Cargo.toml`).
 - It installs for your Windows account only, to `%LOCALAPPDATA%\anydl`, with no admin prompt. You get Start-menu and desktop shortcuts, plus an uninstaller under Settings → Apps.
 - yt-dlp, gallery-dl, Deno and ffmpeg come inside it (`tools` folder), so video sites work on any PC.
 - The browser extension is copied to `%LOCALAPPDATA%\anydl\extension`. Load that folder in `chrome://extensions` (Developer mode → Load unpacked).
@@ -44,6 +44,8 @@ The first build takes about 8 minutes; later builds take about 2.
 - Paste a **magnet link**, a link to a `.torrent`, or use **Tasks → Open .torrent file… (Ctrl+O)**. You can also drop a `.torrent` file on the window.
 - The File Info dialog lists every file in the torrent with its size. Untick what you don't want.
 - Downloads go to a folder named after the torrent, inside the category of its biggest file (a movie goes to `Downloads\Video`). The sidebar's **Torrents** entry shows only torrents.
+- A new torrent never writes over files that are already there: if a file or folder with the torrent's name exists, anydl stops and says so. Torrents with file names that could leave the download folder (drive letters, device names such as `CON`) are refused.
+- **Delete with files** removes only the files the torrent lists; your own files in the same folder stay, and a folder is removed only once it is empty.
 - The status window shows peers, speed and how much of each file has arrived. **Pause/Resume** keeps progress, even across restarts: anydl re-checks what's on disk and fetches only the missing pieces.
 - anydl stops sharing (seeding) when a torrent finishes. The speed limit in Options applies to torrents too.
 - It listens on port 47322 (TCP + uTP) and asks your router to open it (UPnP), so more peers can reach you. The first time, Windows Firewall may ask whether to allow anydl: allow it on private networks.
@@ -67,7 +69,7 @@ Folder: `D:\My things\downloader\extension`
 - **Right-click** menu: "Download with anydl" for links, videos, images and pages.
 - **Clicked magnet links go to anydl** (while it's running; otherwise your usual torrent app gets them).
 - **Takes over browser downloads** while anydl is running. If anydl isn't running, the browser downloads normally. You can turn this off in the extension's popup.
-- **Logins** are optional. Stored browser cookies are encrypted. Some operations use a temporary Netscape cookie file during inspection or downloading. The app removes these files when the operation ends and cleans up interrupted sessions at startup. Paused or failed jobs can retain encrypted cookies for retries. Remove the job to release them.
+- **Logins** are optional. Stored browser cookies are encrypted. Each request gets only the cookies whose domain, path and Secure flag match it, so a redirect to another server never receives them, and Authorization headers never leave the site they were given for. Direct downloads read the cookies in memory. Video and image downloads (yt-dlp, gallery-dl) need a temporary plaintext cookie file, which is removed when the download ends; leftovers from a crash are removed at the next start. Paused or failed jobs keep their encrypted cookies for retries. Remove the job to release them.
 - Media URLs observed by the extension can be used as a fallback when the page link fails.
 
 ### Handover and recovery
@@ -75,6 +77,12 @@ Folder: `D:\My things\downloader\extension`
 The app listens on the loopback interface at port 47321. Paired requests and receipts use AES-256-GCM. Windows DPAPI protects the desktop copy of the pairing key. The extension stores its copy in browser-local extension storage. Anyone with the code can pair, so keep it private.
 
 Chrome continues the transfer until the app has saved the encrypted request and returned a valid receipt. If the app closes after accepting the request, the next launch reopens the download dialog. Closing that dialog dismisses the request. If a receipt is lost or Chrome finishes first, both a browser copy and an anydl prompt may remain. Check the browser history before starting another copy.
+
+### Your download list and settings
+
+`downloads.json` and `settings.json` live in `%APPDATA%\dev.anydl.desktop`. Each start keeps the last good copy as `*.json.bak`. If a file is damaged, anydl renames it to `*.broken-<time>.json` (or copies it, if renaming fails), restores the last good copy and tells you. If it can't keep the damaged file, it leaves it untouched and doesn't save changes for that session. A file saved by a newer anydl opens read-only.
+
+Removing a download with its files deletes only that download's own partial file: each job writes a random owner id into its `.anydl` sidecar and remembers the exact name it reserved. A partial that belongs to another download (same link, another job) is never touched.
 
 The queue and resume metadata may contain private URLs. Keep the application data and download folders private. The extension and desktop app must both be updated for pairing.
 
