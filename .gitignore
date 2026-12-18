@@ -1,0 +1,16 @@
+# Build output
+engine/target/
+app/src-tauri/target/
+node_modules/
+
+# Downloaded tools (yt-dlp, gallery-dl, Deno, ffmpeg): fetched separately
+tools/
+
+# Partial downloads
+*.anydl
+*.anydl-part
+
+# Local editor / assistant settings
+.claude/
+.vscode/
+*.log
