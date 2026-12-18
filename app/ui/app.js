@@ -478,7 +478,7 @@ async function act(a){
       const code=await call('pairing_code');
       return message('Browser extension', `Load the <b>extension</b> folder using Load unpacked in Chrome or Edge. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
     }
-    case 'about': return message('About anydl', `<b>anydl</b> 0.1.0 — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`);
+    case 'about': return message('About anydl', `<b>anydl</b> 0.1.1 — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`);
   }
   refresh();
 }

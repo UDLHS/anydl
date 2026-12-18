@@ -3,7 +3,7 @@
 A classic download-manager window on top of the anydl engine.
 
 ## Install it (phase 7)
-Run `app\src-tauri\target\release\bundle\nsis\anydl_0.1.0_x64-setup.exe`.
+Run `app\src-tauri\target\release\bundle\nsis\anydl_0.1.1_x64-setup.exe`.
 - It installs for your Windows account only, to `%LOCALAPPDATA%\anydl`, with no admin prompt. You get Start-menu and desktop shortcuts, plus an uninstaller under Settings → Apps.
 - yt-dlp, gallery-dl, Deno and ffmpeg come inside it (`tools` folder), so video sites work on any PC.
 - The browser extension is copied to `%LOCALAPPDATA%\anydl\extension`. Load that folder in `chrome://extensions` (Developer mode → Load unpacked).
