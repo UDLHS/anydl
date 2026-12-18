@@ -1,4 +1,4 @@
-﻿//! The segmented download engine.
+//! The segmented download engine.
 //!
 //! * Dynamic segmentation: a free connection takes an unclaimed
 //!   range, or splits the range that will finish *last* (slow connections
@@ -13,7 +13,7 @@
 //! * Crash-safe resume via the `.anydl` sidecar.
 
 use crate::meta::{Meta, Seg};
-use crate::probe::{content_range_start, ProbeInfo};
+use crate::probe::{exact_range, identity, ProbeInfo};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
@@ -158,7 +158,7 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new(bytes_per_sec: u64) -> Self {
-        RateLimiter { rate: bytes_per_sec as f64, state: Mutex::new((0.0, Instant::now())) }
+        RateLimiter { rate: bytes_per_sec.max(1) as f64, state: Mutex::new((0.0, Instant::now())) }
     }
 
     pub async fn take(&self, n: usize) {
@@ -184,6 +184,7 @@ pub fn make_client(ua: &str, pin: Option<(&str, SocketAddr)>) -> Result<Client> 
     let mut b = Client::builder()
         .user_agent(ua)
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_TIMEOUT)
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(30))
         .pool_max_idle_per_host(64);
@@ -241,6 +242,10 @@ impl Source {
 }
 
 struct Shared {
+    workers: Mutex<Vec<tokio::task::AbortHandle>>,
+    total: u64,
+    validator: String,
+    hash: Mutex<Option<String>>,
     sources: std::sync::RwLock<Vec<Arc<Source>>>,
     next_client: AtomicUsize,
     /// A non-mirror source refused us: the link may have expired.
@@ -299,9 +304,7 @@ impl Shared {
             .iter()
             .enumerate()
             // Not worth a new request if the owner finishes soon anyway.
-            .filter(|(_, s)| {
-                s.busy && s.end.saturating_sub(free_from(s)) >= 2 * self.min_piece && eta(s) > STEAL_MIN_SECS
-            })
+            .filter(|(_, s)| s.busy && s.end.saturating_sub(free_from(s)) >= 2 * self.min_piece && eta(s) > STEAL_MIN_SECS)
             .max_by(|(_, a), (_, b)| eta(a).partial_cmp(&eta(b)).unwrap())?
             .0;
 
@@ -385,7 +388,10 @@ fn spawn_worker(sh: &Arc<Shared>) -> bool {
     match sh.take_work() {
         Some(i) => {
             sh.active.fetch_add(1, SeqCst);
-            tokio::spawn(worker(sh.clone(), i, permit));
+            let task = tokio::spawn(worker(sh.clone(), i, permit));
+            let mut workers = sh.workers.lock().unwrap();
+            workers.retain(|w| !w.is_finished());
+            workers.push(task.abort_handle());
             true
         }
         None => false,
@@ -449,6 +455,13 @@ async fn worker(sh: Arc<Shared>, mut idx: usize, _permit: OwnedSemaphorePermit) 
                 break;
             }
             Err(e) => {
+                if e.downcast_ref::<std::io::Error>().is_some() {
+                    sh.set_error(&e);
+                    sh.failed.fetch_add(1, SeqCst);
+                    sh.stop.store(true, SeqCst);
+                    sh.release(idx);
+                    break;
+                }
                 fails += 1;
                 ci += 1; // try another server next time
                 let refused = e.downcast_ref::<Refused>().is_some();
@@ -456,7 +469,7 @@ async fn worker(sh: Arc<Shared>, mut idx: usize, _permit: OwnedSemaphorePermit) 
                 // Drop a server that keeps failing, as long as another works.
                 if (refused || n >= 4) && sh.live_sources() > 1 {
                     src.dead.store(true, SeqCst);
-                    sh.dbg(|| format!("server dropped: {}", src.url.lock().unwrap()));
+                    sh.dbg(|| "server dropped".into());
                 }
                 if refused && !src.mirror {
                     sh.expired.store(true, SeqCst);
@@ -487,7 +500,7 @@ async fn fetch_chunk(sh: &Shared, src: &Source, idx: usize, chunk: u64) -> Resul
         let mut s = sh.segs.lock().unwrap();
         let seg = &mut s[idx];
         seg.recv = seg.pos;
-        let to = seg.end.min(seg.pos + chunk);
+        let to = seg.end.min(seg.pos.saturating_add(chunk));
         seg.req_end = to;
         (seg.pos, to)
     };
@@ -515,35 +528,47 @@ async fn fetch_chunk(sh: &Shared, src: &Source, idx: usize, chunk: u64) -> Resul
 /// GET bytes [from, to) of the file into range `idx`.
 async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64) -> Result<()> {
     let url = src.url.lock().unwrap().clone();
-    let resp = src
+    let request = src
         .client
         .get(&url)
         .headers(src.headers.clone())
-        .header(RANGE, format!("bytes={}-{}", from, to - 1))
-        .send()
-        .await?;
+        .header("Accept-Encoding", "identity")
+        .header(RANGE, format!("bytes={}-{}", from, to - 1));
+    let request = if src.mirror { request } else { request.header("If-Range", &sh.validator) };
+    let resp = request.send().await.map_err(reqwest::Error::without_url)?;
     let st = resp.status();
     if st == StatusCode::TOO_MANY_REQUESTS || st == StatusCode::SERVICE_UNAVAILABLE {
-        if let Some(secs) = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-        {
+        if let Some(secs) = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| {
+            v.trim()
+                .parse::<u64>()
+                .ok()
+                .or_else(|| Some(httpdate::parse_http_date(v).ok()?.duration_since(std::time::SystemTime::now()).ok()?.as_secs()))
+        }) {
             sh.retry_after.fetch_max(secs, SeqCst);
         }
         return Err(Throttled.into());
     }
     if st != StatusCode::PARTIAL_CONTENT {
+        if !src.mirror && (st.is_success() || st == StatusCode::RANGE_NOT_SATISFIABLE) {
+            sh.stop.store(true, SeqCst);
+        }
         if st.is_client_error() || st.is_success() {
             return Err(Refused(format!("expected 206 Partial Content, got {st}")).into());
         }
         bail!("expected 206 Partial Content, got {st}");
     }
-    if let Some(cr) = resp.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
-        if content_range_start(cr) != Some(from) {
-            return Err(Refused(format!("server sent the wrong range: {cr}")).into());
+    let h = resp.headers();
+    let validator = if sh.validator.starts_with('"') { "etag" } else { "last-modified" };
+    if !identity(h)
+        || h.get_all(CONTENT_RANGE).iter().count() != 1
+        || h.get(CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(exact_range) != Some((from, to - 1, sh.total))
+        || resp.content_length().is_some_and(|n| n != to - from)
+        || (!src.mirror && h.get(validator).is_none_or(|v| v.as_bytes() != sh.validator.as_bytes()))
+    {
+        if !src.mirror {
+            sh.stop.store(true, SeqCst);
         }
+        return Err(Refused("invalid range or changed file".into()).into());
     }
 
     let mut stream = resp.bytes_stream();
@@ -552,7 +577,6 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
         match tokio::time::timeout(READ_TIMEOUT, stream.next()).await {
             Ok(Some(Ok(chunk))) => {
                 if sh.stop.load(SeqCst) {
-                    flush(sh, idx, &mut buf)?;
                     return Err(Paused.into());
                 }
                 sh.recv.fetch_add(chunk.len() as u64, SeqCst);
@@ -568,11 +592,9 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
                 };
                 buf.extend_from_slice(&chunk);
                 if recv > to {
-                    // Server ignored the end of our range: keep what's ours, hang up.
-                    flush(sh, idx, &mut buf)?;
-                    return Ok(());
+                    return Err(Refused("excess bytes in range".into()).into());
                 }
-                if buf.len() >= FLUSH {
+                if buf.len() >= FLUSH && recv < to {
                     flush(sh, idx, &mut buf)?;
                 }
             }
@@ -581,11 +603,16 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
                 return Ok(());
             }
             Ok(Some(Err(e))) => {
-                flush(sh, idx, &mut buf)?;
-                return Err(e.into());
+                // Do not commit a final buffer when stream framing failed.
+                if sh.segs.lock().unwrap()[idx].recv < to {
+                    flush(sh, idx, &mut buf)?;
+                }
+                return Err(e.without_url().into());
             }
             Err(_) => {
-                flush(sh, idx, &mut buf)?;
+                if sh.segs.lock().unwrap()[idx].recv < to {
+                    flush(sh, idx, &mut buf)?;
+                }
                 bail!("no data for {}s", READ_TIMEOUT.as_secs());
             }
         }
@@ -655,6 +682,16 @@ fn set_sparse(f: &File) {
 #[cfg(not(windows))]
 fn set_sparse(_f: &File) {}
 
+fn transfer_headers(info: &ProbeInfo, opts: &Options) -> reqwest::header::HeaderMap {
+    let mut headers = opts.headers.clone();
+    // Credentials follow a redirect only within the same site, as in a browser.
+    if !crate::probe::same_site(&info.origin, &info.final_url) {
+        headers.remove(reqwest::header::COOKIE);
+        headers.remove(reqwest::header::AUTHORIZATION);
+    }
+    headers
+}
+
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(suffix);
@@ -668,23 +705,76 @@ fn reserved() -> &'static Mutex<HashSet<PathBuf>> {
     R.get_or_init(Default::default)
 }
 
-/// Pick the output path: reuse one with an unfinished download, otherwise a
-/// free name ("file (1).zip", ...).
-fn pick_path(dir: &Path, name: &str) -> PathBuf {
+struct Reservation(PathBuf);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        reserved().lock().unwrap().remove(&self.0);
+    }
+}
+
+// Keep the part locked through verification and publication. Never truncate a
+// pre-existing file merely because its name looks like one of our partials.
+fn claim(dir: &Path, name: &str, info: &ProbeInfo) -> Result<(Reservation, File, Option<Meta>)> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
     let mut taken = reserved().lock().unwrap();
-    let mut cand = dir.join(name);
-    for i in 1.. {
-        if !taken.contains(&cand) && (with_suffix(&cand, ".anydl").exists() || !cand.exists()) {
-            taken.insert(cand.clone());
-            return cand;
+    for i in 0.. {
+        let path = if i == 0 { dir.join(name) } else { dir.join(format!("{stem} ({i}){ext}")) };
+        let part = with_suffix(&path, ".anydl-part");
+        let side = with_suffix(&path, ".anydl");
+        if taken.contains(&path) || path.try_exists()? {
+            continue;
         }
-        cand = dir.join(format!("{stem} ({i}){ext}"));
+        let (file, meta) = if part.try_exists()? {
+            if !part.symlink_metadata()?.is_file() || !side.try_exists()? || !side.symlink_metadata()?.is_file() {
+                continue;
+            }
+            let file = OpenOptions::new().read(true).write(true).open(&part)?;
+            match file.try_lock() {
+                Ok(()) => (),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            let Some(m) = Meta::load(&side) else { continue };
+            if !m.matches(info, info.total.unwrap_or(0)) || file.metadata()?.len() != m.total {
+                continue;
+            }
+            (file, Some(m))
+        } else {
+            if side.try_exists()? {
+                continue;
+            }
+            let file = match OpenOptions::new().read(true).write(true).create_new(true).open(&part) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            };
+            file.try_lock()?;
+            (file, None)
+        };
+        taken.insert(path.clone());
+        return Ok((Reservation(path), file, meta));
     }
     unreachable!()
+}
+
+#[cfg(windows)]
+fn publish(part: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (src, dst) = (wide(part), wide(dest));
+    // MoveFileW fails if another program created dest while we downloaded.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(src.as_ptr(), dst.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn publish(part: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(part, dest)?;
+    std::fs::remove_file(part)
 }
 
 pub fn style_bar(pb: &ProgressBar, total: Option<u64>) {
@@ -753,24 +843,47 @@ pub async fn download(
 ) -> Result<Outcome> {
     std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
     let name = crate::probe::sanitize_filename(name.unwrap_or(&info.filename));
-    let final_path = pick_path(dir, &name);
+    let scoped;
+    let client = if opts.headers.contains_key("cookie") || opts.headers.contains_key("authorization") {
+        scoped = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(&opts.user_agent)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(READ_TIMEOUT)
+            .build()?;
+        &scoped
+    } else {
+        client
+    };
+    let (reservation, file, resumed) = claim(dir, &name, info)?;
+    let final_path = reservation.0.clone();
     let part = with_suffix(&final_path, ".anydl-part");
     let meta_path = with_suffix(&final_path, ".anydl");
     pb.set_prefix(final_path.file_name().unwrap_or_default().to_string_lossy().into_owned());
 
     let started = Instant::now();
     let result = match (info.ranges, info.total) {
-        (true, Some(total)) if total > 0 => {
-            segmented(client, info, total, &part, &meta_path, opts, global, pb).await
+        (true, Some(total)) if total > 0 && info.validator().is_some() => {
+            segmented(client, info, total, file.try_clone()?, resumed, &meta_path, opts, global, pb).await
         }
-        _ => single_stream(client, info, &part, opts, global, pb)
-            .await
-            .map(|b| SegDone { bytes: b, peak: 1, ips: 1, mirrors: 0, sha256: None }),
+        _ => tokio::select! {
+            value=single_stream(client, info, &file, opts, global, pb)=>value,
+            _=async {
+                loop {
+                    if opts.live.as_ref().is_some_and(|l|l.cancelled()){break}
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }=>Err(Paused.into()),
+            _=tokio::signal::ctrl_c()=>Err(Paused.into()),
+        }
+        .map(|b| SegDone { bytes: b, peak: 1, ips: 1, mirrors: 0, sha256: None }),
     };
     let r = match result {
         Ok(r) => r,
         Err(e) => {
-            reserved().lock().unwrap().remove(&final_path);
+            if !meta_path.exists() {
+                let _ = std::fs::remove_file(&part);
+            }
             return Err(e);
         }
     };
@@ -782,11 +895,11 @@ pub async fn download(
                 l.set_stage("Checking SHA-256");
             }
             pb.set_message("checking SHA-256...");
-            let got = crate::mirrors::sha256_file(&part)?;
+            let reader = file.try_clone()?;
+            let got = tokio::task::spawn_blocking(move || crate::mirrors::sha256_reader(reader)).await??;
             if &got != want {
                 let _ = std::fs::remove_file(&part);
                 let _ = std::fs::remove_file(&meta_path);
-                reserved().lock().unwrap().remove(&final_path);
                 bail!("the downloaded file failed its SHA-256 check (a server sent bad data), so it was deleted. Try again.");
             }
             Some(true)
@@ -794,9 +907,8 @@ pub async fn download(
         None => None,
     };
 
-    std::fs::rename(&part, &final_path).context("couldn't rename the finished file")?;
+    publish(&part, &final_path).context("couldn't rename the finished file")?;
     let _ = std::fs::remove_file(&meta_path);
-    reserved().lock().unwrap().remove(&final_path);
     Ok(Outcome {
         path: final_path,
         bytes: r.bytes,
@@ -812,7 +924,11 @@ pub async fn download(
 /// across CDN edges instead of all landing on one.
 async fn clients_for(client: &Client, info: &ProbeInfo, opts: &Options) -> Vec<Client> {
     let fallback = vec![client.clone()];
-    if !opts.multi_ip || opts.user_agent.is_empty() {
+    if opts.headers.contains_key("cookie")
+        || opts.headers.contains_key("authorization")
+        || !opts.multi_ip
+        || opts.user_agent.is_empty()
+    {
         return fallback;
     }
     let Some(host) = info.final_url.host_str() else { return fallback };
@@ -829,11 +945,8 @@ async fn clients_for(client: &Client, info: &ProbeInfo, opts: &Options) -> Vec<C
     if addrs.len() < 2 {
         return fallback;
     }
-    let pinned: Vec<Client> = addrs
-        .into_iter()
-        .take(MAX_IPS)
-        .filter_map(|a| make_client(&opts.user_agent, Some((host, a))).ok())
-        .collect();
+    let pinned: Vec<Client> =
+        addrs.into_iter().take(MAX_IPS).filter_map(|a| make_client(&opts.user_agent, Some((host, a))).ok()).collect();
     if pinned.is_empty() {
         fallback
     } else {
@@ -846,7 +959,8 @@ async fn segmented(
     client: &Client,
     info: &ProbeInfo,
     total: u64,
-    part: &Path,
+    file: File,
+    resumed: Option<Meta>,
     meta_path: &Path,
     opts: &Options,
     global: &Global,
@@ -862,20 +976,12 @@ async fn segmented(
         Some(l) => l.conns.clamp(1, max),
         None => opts.start_conns.clamp(1, max),
     };
-    let sources: Vec<Arc<Source>> = clients
-        .into_iter()
-        .map(|c| Source::new(c, info.final_url.to_string(), opts.headers.clone(), false))
-        .collect();
+    let sources: Vec<Arc<Source>> =
+        clients.into_iter().map(|c| Source::new(c, info.final_url.to_string(), transfer_headers(info, opts), false)).collect();
 
-    // Resume if the server still has the same file.
-    let resumed = Meta::load(meta_path).filter(|m| {
-        m.matches(total, info.etag.as_deref(), info.last_modified.as_deref())
-            && std::fs::metadata(part).map(|md| md.len() == total).unwrap_or(false)
-    });
-
+    let saved_hash = resumed.as_ref().and_then(|m| m.sha256.clone());
     let (file, segs) = match resumed {
         Some(m) => {
-            let file = OpenOptions::new().write(true).open(part)?;
             let segs: Vec<Seg> = m
                 .segs
                 .into_iter()
@@ -884,7 +990,6 @@ async fn segmented(
             (file, segs)
         }
         None => {
-            let file = OpenOptions::new().create(true).write(true).truncate(true).open(part)?;
             set_sparse(&file);
             file.set_len(total)?;
             let n = (start_conns as u64).min((total / (4 * min_piece)).max(1));
@@ -905,6 +1010,10 @@ async fn segmented(
     }
 
     let sh = Arc::new(Shared {
+        workers: Mutex::new(vec![]),
+        total,
+        hash: Mutex::new(saved_hash),
+        validator: info.validator().context("missing validator")?.to_string(),
         sources: std::sync::RwLock::new(sources),
         next_client: AtomicUsize::new(0),
         expired: AtomicBool::new(false),
@@ -925,15 +1034,29 @@ async fn segmented(
         stop: AtomicBool::new(false),
     });
     let save = |sh: &Shared| {
+        let segs = sh.snapshot();
+        sh.file.sync_data().context("cannot sync downloaded data")?;
         Meta {
+            origin: Some(info.origin.to_string()),
+            sha256: sh.hash.lock().unwrap().clone(),
             url: info.final_url.to_string(),
             total,
             etag: info.etag.clone(),
             last_modified: info.last_modified.clone(),
-            segs: sh.snapshot(),
+            segs,
         }
         .save(meta_path)
     };
+    struct StopWorkers<'a>(&'a Shared);
+    impl Drop for StopWorkers<'_> {
+        fn drop(&mut self) {
+            self.0.stop.store(true, SeqCst);
+            for worker in self.0.workers.lock().unwrap().drain(..) {
+                worker.abort();
+            }
+        }
+    }
+    let stop = StopWorkers(&sh);
     save(&sh)?;
 
     // `target`: how many connections we want (grows while speed improves).
@@ -979,14 +1102,16 @@ async fn segmented(
 
     // Look for mirrors while the download runs; they join when found. Not
     // for logged-in downloads: cookies must never go to other servers.
-    let private = opts.headers.contains_key(reqwest::header::COOKIE)
+    let private = info.origin.scheme() != "https"
+        || info.origin.query().is_some()
+        || opts.headers.contains_key(reqwest::header::COOKIE)
         || opts.headers.contains_key(reqwest::header::AUTHORIZATION);
     let mut finder = (opts.mirrors && !private && total >= crate::mirrors::MIN_SIZE).then(|| {
         let (client, origin, fin) = (client.clone(), info.origin.clone(), info.final_url.clone());
         tokio::spawn(async move { crate::mirrors::find(&client, &origin, &fin, total).await })
     });
     let mut mirrors_used = 0usize;
-    let mut sha256 = None;
+    let mut sha256 = sh.hash.lock().unwrap().clone();
     let mut last_refresh: Option<Instant> = None;
     let mut refresher: Option<tokio::task::JoinHandle<Option<String>>> = None;
 
@@ -1038,17 +1163,31 @@ async fn segmented(
             fmt_eta((total - done) as f64 / speed)
         ));
 
-        if sh.complete() {
+        if sh.complete() && sh.active.load(SeqCst) == 0 && finder.is_none() && !sh.stop.load(SeqCst) {
             break;
         }
-        if ticks % 4 == 0 {
+        if ticks % 8 == 0 {
             save(&sh)?;
         }
 
         // Mirrors found: add them and let the controller try more connections.
+        if sh.complete() && finder.as_ref().is_some_and(|h| !h.is_finished()) {
+            // Avoid delaying small transfers for slow mirror discovery. No
+            // mirror has supplied data unless its checksum was checkpointed.
+            finder.take().unwrap().abort();
+            continue;
+        }
         if finder.as_ref().is_some_and(|h| h.is_finished()) {
-            if let Some(Ok(found)) = finder.take().map(|h| futures_util::FutureExt::now_or_never(h).unwrap_or(Ok(Default::default()))) {
-                sha256 = found.sha256;
+            if let Some(Ok(found)) =
+                finder.take().map(|h| futures_util::FutureExt::now_or_never(h).unwrap_or(Ok(Default::default())))
+            {
+                let Some(digest) = found.sha256 else { continue };
+                if sha256.as_ref().is_some_and(|old| *old != digest) {
+                    bail!("published checksum changed");
+                }
+                sha256 = Some(digest);
+                *sh.hash.lock().unwrap() = sha256.clone();
+                save(&sh)?;
                 mirrors_used = found.urls.len();
                 if mirrors_used > 0 {
                     let mut s = sh.sources.write().unwrap();
@@ -1088,9 +1227,11 @@ async fn segmented(
         {
             last_refresh = Some(now);
             let (client, origin, headers) = (client.clone(), info.origin.to_string(), opts.headers.clone());
+            let validator = sh.validator.clone();
             refresher = Some(tokio::spawn(async move {
                 let p = crate::probe::probe_with(&client, &origin, &headers).await.ok()?;
-                (p.ranges && p.total == Some(total)).then(|| p.final_url.to_string())
+                (p.ranges && p.total == Some(total) && validator.starts_with('"') && p.validator() == Some(validator.as_str()))
+                    .then(|| p.final_url.to_string())
             }));
         }
         if debug && ticks % 2 == 0 {
@@ -1110,7 +1251,12 @@ async fn segmented(
 
         if sh.throttled.swap(false, SeqCst) {
             throttle_cap = active.max(1);
-            let wait = sh.retry_after.swap(0, SeqCst).clamp(2, 60);
+            let requested = sh.retry_after.swap(0, SeqCst);
+            if requested > 300 {
+                save(&sh)?;
+                bail!("server requested a delay of {requested} seconds. Resume after that interval.");
+            }
+            let wait = requested.max(2);
             cooldown_until = now + Duration::from_secs(wait);
             calm_since = now;
             if debug {
@@ -1125,8 +1271,8 @@ async fn segmented(
             stall_bytes = recv;
             last_progress = now;
         }
-        let stalled = now - last_progress > STALL_LIMIT;
-        if (active == 0 && sh.failed.load(SeqCst) > 0) || stalled {
+        let stalled = now >= cooldown_until && now - last_progress > STALL_LIMIT;
+        if sh.stop.load(SeqCst) || (active == 0 && sh.failed.load(SeqCst) > 0) || stalled {
             if stalled && sh.last_error.lock().unwrap().is_none() {
                 *sh.last_error.lock().unwrap() = Some(format!("no data for {}s", STALL_LIMIT.as_secs()));
             }
@@ -1197,7 +1343,8 @@ async fn segmented(
     while Arc::strong_count(&sh) > 1 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    sh.file.sync_all().ok();
+    drop(stop);
+    sh.file.sync_all().context("cannot sync completed download")?;
     pb.finish_with_message("done");
     let ips = sh.sources.read().unwrap().len();
     drop(sh);
@@ -1216,16 +1363,30 @@ async fn segmented(
 async fn single_stream(
     client: &Client,
     info: &ProbeInfo,
-    part: &Path,
+    file: &File,
     opts: &Options,
     global: &Global,
     pb: &ProgressBar,
 ) -> Result<u64> {
-    say(pb, "  server doesn't support ranges: using 1 connection".into());
+    say(pb, "  no safe range validator: using 1 connection".into());
     let _permit = global.conns.clone().acquire_owned().await?;
-    let resp = client.get(info.final_url.clone()).headers(opts.headers.clone()).send().await?.error_for_status()?;
-    let total = resp.content_length();
-    let file = OpenOptions::new().create(true).write(true).truncate(true).open(part)?;
+    let resp = client
+        .get(info.final_url.clone())
+        .headers(transfer_headers(info, opts))
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(reqwest::Error::without_url)?;
+    if resp.status() != StatusCode::OK || !identity(resp.headers()) {
+        bail!("expected a complete, unencoded file");
+    }
+    if let (Some(a), Some(b)) = (info.total, resp.content_length()) {
+        if a != b {
+            bail!("file size changed after probing")
+        }
+    }
+    let total = info.total.or(resp.content_length());
     style_bar(pb, total);
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(FLUSH + (256 << 10));
@@ -1271,5 +1432,23 @@ async fn single_stream(
         }
     }
     pb.finish_with_message("done");
+    file.sync_all().context("cannot sync completed download")?;
     Ok(off)
+}
+
+#[cfg(test)]
+mod integrity_tests {
+    use super::*;
+
+    #[test]
+    fn publish_preserves_late_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file.bin");
+        let part = with_suffix(&dest, ".anydl-part");
+        std::fs::write(&part, b"new").unwrap();
+        std::fs::write(&dest, b"original").unwrap();
+        assert!(publish(&part, &dest).is_err());
+        assert_eq!(std::fs::read(dest).unwrap(), b"original");
+        assert_eq!(std::fs::read(part).unwrap(), b"new");
+    }
 }

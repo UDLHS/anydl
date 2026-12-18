@@ -1,0 +1,198 @@
+use anydl::{
+    engine::*,
+    meta::{Meta, Seg},
+    probe,
+};
+use indicatif::ProgressBar;
+use std::fs;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+const N: usize = 2 * 1024 * 1024;
+
+/// Position-dependent content: a byte written at the wrong offset is detected.
+fn pattern(from: usize, len: usize) -> Vec<u8> {
+    (from..from + len).map(|i| ((i * 7 + i / 251) % 251) as u8).collect()
+}
+
+async fn server(tag: bool) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/new/sample.zip", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0; 8192];
+                let mut len = 0;
+                while !buf[..len].ends_with(b"\r\n\r\n") {
+                    let Ok(n) = s.read(&mut buf[len..]).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    len += n;
+                }
+                let req = String::from_utf8_lossy(&buf[..len]).to_lowercase();
+                let range = req.lines().find_map(|l| l.strip_prefix("range: bytes="));
+                let (status, span, bytes, from) = if let Some(v) = range {
+                    let (a, b) = v.split_once('-').unwrap();
+                    let from = a.parse::<usize>().unwrap();
+                    let size = b.parse::<usize>().unwrap() - from + 1;
+                    if size > 1 && (!tag || !req.contains("if-range: \"v1\"")) {
+                        return;
+                    }
+                    ("206 Partial Content", format!("Content-Range: bytes {v}/{N}\r\n"), size, from)
+                } else {
+                    ("200 OK", String::new(), N, 0)
+                };
+                let ver = if tag { "ETag: \"v1\"\r\n" } else { "" };
+                // Faults appear only after the successful 0-0 probe.
+                let (status, span, ver) = match req.split_whitespace().nth(1).unwrap_or("") {
+                    "/changed" if bytes > 1 => (status, span, "ETag: \"v2\"\r\n"),
+                    "/wrong-total" if bytes > 1 => (status, span.replace(&N.to_string(), "9999999"), ver),
+                    "/no-range" if bytes > 1 => (status, String::new(), ver),
+                    "/ignored" if bytes > 1 => ("200 OK", String::new(), ver),
+                    "/unsatisfiable" if bytes > 1 => ("416 Range Not Satisfiable", String::new(), ver),
+                    _ => (status,span,ver),
+                };
+                let head = format!("HTTP/1.1 {status}\r\n{ver}{span}Content-Length: {bytes}\r\nConnection: close\r\n\r\n");
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(&pattern(from, bytes)).await;
+            });
+        }
+    });
+    url
+}
+
+async fn transfer(tag: bool, same: bool, corrupt: bool) {
+    transfer_from(tag, same, corrupt, None).await
+}
+
+/// `signed`: a query the sidecar's final URL had, which today's lacks
+/// (signed CDN links change while the origin link stays the same).
+async fn transfer_from(tag: bool, same: bool, corrupt: bool, signed: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let url = server(tag).await;
+    let client = make_client("test", None).unwrap();
+    let info = probe::probe(&client, &url).await.unwrap();
+    let base = dir.path();
+    let part = base.join("sample.zip.anydl-part");
+    let mut old = vec![65; N];
+    if same && tag && !corrupt {
+        old[..N / 2].copy_from_slice(&pattern(0, N / 2))
+    }
+    fs::write(&part, &old).unwrap();
+    let mut seg = Seg::new(0, N as u64);
+    seg.pos = if corrupt { N as u64 + 1 } else { N as u64 / 2 };
+    Meta {
+        url: match signed {
+            Some(q) => format!("{url}{q}"),
+            None if same => url.clone(),
+            None => url.replace("/new/", "/old/"),
+        },
+        origin: signed.map(|_| url.clone()),
+        sha256: None,
+        total: N as u64,
+        etag: info.etag.clone(),
+        last_modified: None,
+        segs: vec![seg],
+    }
+    .save(&base.join("sample.zip.anydl"))
+    .unwrap();
+    let opts = Options { mirrors: false, multi_ip: false, adaptive: false, min_piece: 65536, ..Default::default() };
+    let out = download(&client, &info, base, None, &opts, &Global::new(8, None), &ProgressBar::hidden()).await.unwrap();
+    assert!(fs::read(&out.path).unwrap() == pattern(0, N));
+    if tag && same && !corrupt {
+        assert_eq!(out.bytes, N as u64 / 2);
+    } else {
+        assert_eq!(out.bytes, N as u64);
+        assert!(fs::read(part).unwrap() == old);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unrelated_partial_without_validators() {
+    transfer(false, false, false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn matching_strong_validator() {
+    transfer(true, true, false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_tag_unrelated_url() {
+    transfer(true, false, false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_metadata() {
+    transfer(true, true, true).await
+}
+
+/// Signed CDN links (GitHub, S3) change after they expire. The same origin
+/// link with the same strong ETag is still the same file, so it resumes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refreshed_signed_url_resumes() {
+    transfer_from(true, true, false, Some("?sig=expired")).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = server(true).await;
+    let client = make_client("test", None).unwrap();
+    let info = probe::probe(&client, &url).await.unwrap();
+    let opts = Options { mirrors: false, multi_ip: false, adaptive: false, min_piece: 65536, ..Default::default() };
+    let global = Global::new(16, None);
+    let pb = ProgressBar::hidden();
+    let run = || download(&client, &info, dir.path(), None, &opts, &global, &pb);
+    let (a, b) = tokio::join!(run(), run());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.path, b.path);
+    for file in [a, b] {
+        assert!(fs::read(file.path).unwrap() == pattern(0, N));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_transfer_can_resume() {
+    use std::sync::{atomic::Ordering::SeqCst, Arc};
+    let dir = tempfile::tempdir().unwrap();
+    let url = server(true).await;
+    let client = make_client("test", None).unwrap();
+    let info = probe::probe(&client, &url).await.unwrap();
+    let live = Arc::new(Live::default());
+    let opts = Options {
+        live: Some(live.clone()),
+        mirrors: false,
+        multi_ip: false,
+        adaptive: false,
+        min_piece: 65536,
+        ..Default::default()
+    };
+    let pb = ProgressBar::hidden();
+    let limited = Global::new(2, Some(512 * 1024));
+    let pause = async {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        live.cancel.store(true, SeqCst);
+    };
+    let (r, _) = tokio::join!(download(&client, &info, dir.path(), None, &opts, &limited, &pb), pause);
+    assert!(is_paused(&r.err().unwrap()));
+    live.cancel.store(false, SeqCst);
+    let out = download(&client, &info, dir.path(), None, &opts, &Global::new(8, None), &pb).await.unwrap();
+    assert_eq!(out.path, dir.path().join("sample.zip"));
+    assert!(fs::read(out.path).unwrap() == pattern(0, N));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_or_changed_ranges_are_never_published() {
+    let client = make_client("test", None).unwrap();
+    let base = server(true).await;
+    let opts = Options { mirrors: false, multi_ip: false, adaptive: false, ..Default::default() };
+    for fault in ["changed", "wrong-total", "no-range", "ignored", "unsatisfiable"] {
+        let dir = tempfile::tempdir().unwrap();
+        let url = base.replace("new/sample.zip", fault);
+        let info = probe::probe(&client, &url).await.unwrap();
+        assert!(info.ranges);
+        let global = Global::new(2, None);
+        let pb = ProgressBar::hidden();
+        let run = download(&client, &info, dir.path(), Some("test.bin"), &opts, &global, &pb);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(8), run).await.unwrap();
+        assert!(result.is_err(), "{fault}");
+        assert!(!dir.path().join("test.bin").exists());
+    }
+}

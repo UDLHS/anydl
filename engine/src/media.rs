@@ -142,7 +142,7 @@ impl Tools {
 
     /// "2026.12.10", or None if yt-dlp won't run.
     pub async fn ytdlp_version(&self) -> Option<String> {
-        let out = self.command(&self.ytdlp).arg("--version").output().await.ok()?;
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15),self.command(&self.ytdlp).arg("--version").output()).await.ok()?.ok()?;
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !v.is_empty()).then_some(v)
     }
@@ -150,14 +150,26 @@ impl Tools {
     /// Let yt-dlp replace itself with the newest release (sites change, and
     /// old copies stop working). Returns whether it changed, and the version.
     pub async fn update_ytdlp(&self) -> Result<(bool, String)> {
-        let before = self.ytdlp_version().await.unwrap_or_default();
+        let before = self.ytdlp_version().await.context("yt-dlp failed its pre-update version check")?;
+        let dir=self.ytdlp.parent().context("missing tool folder")?;
+        let backup= tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+        std::fs::copy(&self.ytdlp,&backup).context("cannot back up yt-dlp")?;
+        let result=self.run_update(&before).await;
+        if result.is_err() && self.ytdlp_version().await.as_deref()!=Some(&before) {
+            let path=backup.keep()?;
+            std::fs::rename(&path,&self.ytdlp).with_context(||format!("unable to restore yt-dlp, backup saved in {}",path.display()))?;
+        }
+        result
+    }
+
+    async fn run_update(&self, before:&str)->Result<(bool,String)> {
         let out = tokio::time::timeout(std::time::Duration::from_secs(180), self.command(&self.ytdlp).arg("-U").output())
             .await
             .map_err(|_| anyhow!("yt-dlp update timed out"))?
             .context("couldn't run yt-dlp")?;
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let after = self.ytdlp_version().await.unwrap_or_default();
-        if !out.status.success() && after == before {
+        let after = self.ytdlp_version().await.context("yt-dlp failed its post-update version check")?;
+        if !out.status.success() {
             let line = text.lines().filter(|l| l.contains("ERROR")).last().or(text.lines().last()).unwrap_or("update failed");
             bail!("{}", line.trim().trim_start_matches("ERROR:").trim());
         }

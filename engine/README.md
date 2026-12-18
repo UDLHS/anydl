@@ -1,6 +1,6 @@
 # anydl engine (phase 1)
 
-Fast segmented downloader. Command line for now; the desktop UI and browser extension come later.
+Rust engine shared by the CLI and desktop application.
 
 ## Build
 ```powershell
@@ -19,7 +19,7 @@ anydl --fixed -n 8 <link>                  # exactly 8 connections, no auto-tuni
 anydl --info <link>                        # just show what the link is
 ```
 - Saves to your Downloads folder by default.
-- **Ctrl+C pauses.** Run the same command again to resume. Resume also works after a crash or power cut.
+- **Ctrl+C pauses.** Run the same command again to use the last valid checkpoint. Transfers without a safe range validator restart from zero.
 - Set `ANYDL_DEBUG=1` to see the connection controller's decisions.
 
 ## Any link (phase 2)
@@ -43,11 +43,11 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **How it works:** yt-dlp finds the real streams, **our engine downloads them** (multi-connection, with the headers and chunk size the site expects), and ffmpeg merges video + audio or converts the audio.
 - **Fallback:** if a site refuses our engine (TikTok), or the stream is HLS/DASH fragments (SoundCloud), yt-dlp downloads that stream itself, 8 fragments at a time.
 - **Tested working:** YouTube (video, audio, playlists), TikTok, X (1080p video), Facebook (public), SoundCloud, Imgur, Wikimedia, W3Schools embedded video, 7-Zip and VLC download pages. YouTube was 16% faster than yt-dlp's own download (110 s vs 130 s, 96 MB).
-- **Login needed:** Instagram, Reddit and Vimeo now block anonymous access, so pass `--cookies-from-browser`. Chrome's cookie encryption on Windows often blocks this; the browser extension (phase 4) will pass logins directly.
+- **Login needed** — use the browser cookie option for sites that require authentication. The paired desktop extension can also supply cookies when enabled.
 - DRM-protected media (Netflix, Spotify, etc.) is detected and refused.
 
 ## Speed v3 (phase 5)
-- **Mirrors:** many open-source sites (VideoLAN, openSUSE and other MirrorCache, MirrorBrain or mirrorbits sites) send you to one random mirror, often a slow, far one. While the download runs, anydl asks the site for its mirror list (`<link>.meta4` Metalink, or `<link>?mirrorlist`). It then tests up to 16 mirrors, keeps the 4 fastest that have the same size and the same first 16 KB, and downloads from all of them at once. The fastest servers get the most of the file. A failing server is dropped while others still work.
+- **Mirrors** — eligible public HTTPS downloads can use up to four additional servers after discovering a SHA-256 digest through a same-origin Metalink response. Candidate size and prefix checks filter out obvious mismatches. The engine verifies the full digest before publishing a mixed-source file.
 - **Checksum:** when the site publishes a SHA-256 (Metalink), the finished file is checked against it. If the check fails, the file is deleted.
 - **Per-site memory:** the best connection count for each server is saved in `%LOCALAPPDATA%\anydl\hosts.json` for 30 days, so the next download starts at full speed instead of ramping up.
 - **Expired links:** signed download links (CDNs, file hosts) stop working after a while. On a 403 or 404, anydl asks the original link for a fresh one and carries on.
@@ -62,7 +62,7 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Keep-alive chunks:** each connection asks for about 4 s of data at a time and reuses the same connection, so splitting never drops a connection.
 - **Handles "too busy" replies:** on a 429/503 it drops to what the server tolerates and honors `Retry-After`, then probes back up by one connection every 5 s.
 - **Writes straight into the final file** (sparse on NTFS). There's no "assembling" step at the end.
-- **Crash-safe resume** via the `.anydl` sidecar, which checks the file's size, ETag and Last-Modified before reusing progress.
+- **Resume** checks the original and final URLs, length, byte partition and validators. Segmented transfers require a strong ETag or an eligible Last-Modified date. A conflicting or unverifiable partial is preserved, and a separate file is created with a numbered suffix. Do not manually edit partials or sidecars.
 - **Finds links anywhere:** pasted text, clipboard or files.
 - **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet. Pages and streams arrive in phase 2, and torrents in the torrent phase.
 - **Uses Windows' own TLS (Schannel)**, like curl and Edge. It identifies honestly first and uses a browser user agent only if the server refuses.
@@ -73,3 +73,17 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - `src/probe.rs`: size, range support and file name
 - `src/engine.rs`: segment scheduler, workers, controller, disk writes
 - `src/meta.rs`: resume file
+
+## Reliability checks
+
+Run these commands from the repository root. The engine integration tests use loopback HTTP and temporary folders.
+
+~~~powershell
+cargo test --locked --manifest-path engine/Cargo.toml
+cargo test --locked --manifest-path app/src-tauri/Cargo.toml
+node --test tests/handoff.cjs
+cargo build --locked --release --manifest-path engine/Cargo.toml
+node --test tests/recovery.cjs
+~~~
+
+For repeatable timing, build the release CLI, then run the benchmark script with the desired URLs and round count. For example, use **-Rounds 10 -SkipIdm** to run ten randomized rounds without launching IDM. Each tool downloads the file once per round. The report includes medians for successful trials and compares SHA-256 values against the first successful result. This checks agreement between tools. It does not authenticate the source.

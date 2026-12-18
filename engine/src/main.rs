@@ -395,7 +395,7 @@ async fn direct(
             "  file: {}  size: {}  ranges: {}",
             info.filename,
             info.total.map(|t| HumanBytes(t).to_string()).unwrap_or_else(|| "unknown".into()),
-            if info.ranges { "yes (multi-connection)" } else { "no" }
+            if info.ranges && info.validator().is_some() { "yes (multi-connection)" } else { "single stream" }
         ),
     );
     if app.cli.info {

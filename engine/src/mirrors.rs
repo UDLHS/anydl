@@ -33,24 +33,23 @@ pub struct Found {
 /// Look for mirrors of `origin` (the link as given; `final_url` is where it
 /// redirected). Never fails: no mirrors is a normal answer.
 pub async fn find(client: &Client, origin: &Url, final_url: &Url, total: u64) -> Found {
-    if total < MIN_SIZE {
+    if total < MIN_SIZE || origin.scheme() != "https" || origin.query().is_some() {
         return Found::default();
     }
     // Generous: this runs while the download fills the line, so everything is slow.
     let t = Duration::from_secs(20);
-    let (meta, list) = tokio::join!(
-        tokio::time::timeout(t, metalink(client, origin)),
-        tokio::time::timeout(t, mirrorlist(client, origin)),
-    );
+    let (meta, list) =
+        tokio::join!(tokio::time::timeout(t, metalink(client, origin)), tokio::time::timeout(t, mirrorlist(client, origin)),);
     let (mut cands, sha256) = meta.ok().flatten().unwrap_or_default();
+    if sha256.is_none() {
+        return Found::default();
+    }
     if cands.is_empty() {
         cands = list.ok().flatten().unwrap_or_default();
     }
     let name = last_segment(final_url).or_else(|| last_segment(origin));
     cands.retain(|u| {
-        u.scheme().starts_with("http")
-            && u.host_str() != final_url.host_str()
-            && (name.is_none() || last_segment(u) == name)
+        u.scheme().starts_with("http") && u.host_str() != final_url.host_str() && (name.is_none() || last_segment(u) == name)
     });
     cands.dedup();
     if cands.is_empty() {
@@ -82,12 +81,7 @@ pub async fn find(client: &Client, origin: &Url, final_url: &Url, total: u64) ->
 async fn sample(client: &Client, u: &Url, total: u64) -> Option<(Vec<u8>, Duration)> {
     let t0 = Instant::now();
     let fut = async {
-        let r = client
-            .get(u.clone())
-            .header(RANGE, format!("bytes=0-{}", SAMPLE.min(total) - 1))
-            .send()
-            .await
-            .ok()?;
+        let r = client.get(u.clone()).header(RANGE, format!("bytes=0-{}", SAMPLE.min(total) - 1)).send().await.ok()?;
         if r.status() != StatusCode::PARTIAL_CONTENT {
             return None;
         }
@@ -99,8 +93,16 @@ async fn sample(client: &Client, u: &Url, total: u64) -> Option<(Vec<u8>, Durati
         if size != total {
             return None;
         }
-        let b = r.bytes().await.ok()?;
-        Some(b.to_vec())
+        let mut b = vec![];
+        let mut stream = r.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if b.len() + chunk.len() > SAMPLE as usize {
+                return None;
+            }
+            b.extend_from_slice(&chunk);
+        }
+        (b.len() == SAMPLE as usize).then_some(b)
     };
     let bytes = tokio::time::timeout(Duration::from_secs(12), fut).await.ok()??;
     Some((bytes, t0.elapsed()))
@@ -117,10 +119,19 @@ async fn metalink(client: &Client, origin: &Url) -> Option<(Vec<Url>, Option<Str
     u.set_fragment(None);
     let u = Url::parse(&format!("{u}.meta4")).ok()?;
     let r = client.get(u).header("Accept", "application/metalink4+xml").send().await.ok()?;
-    if !r.status().is_success() {
+    if !r.status().is_success() || r.url().scheme() != "https" || r.url().origin() != origin.origin() {
         return None;
     }
-    let text = r.text().await.ok()?;
+    let mut bytes = Vec::new();
+    let mut stream = r.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if bytes.len() + chunk.len() > 2_097_152 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).ok()?;
     parse_metalink(&text)
 }
 
@@ -132,12 +143,8 @@ pub fn parse_metalink(text: &str) -> Option<(Vec<Url>, Option<String>)> {
     for part in text.split("<url").skip(1) {
         let Some((attrs, rest)) = part.split_once('>') else { continue };
         let Some((body, _)) = rest.split_once("</url>") else { continue };
-        let prio = attrs
-            .split("priority=\"")
-            .nth(1)
-            .and_then(|p| p.split('"').next())
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(999);
+        let prio =
+            attrs.split("priority=\"").nth(1).and_then(|p| p.split('"').next()).and_then(|p| p.parse().ok()).unwrap_or(999);
         if let Ok(u) = Url::parse(xml_unescape(body.trim()).as_str()) {
             urls.push((prio, u));
         }
@@ -157,10 +164,19 @@ async fn mirrorlist(client: &Client, origin: &Url) -> Option<Vec<Url>> {
     let mut u = origin.clone();
     u.set_query(Some("mirrorlist"));
     let r = client.get(u).send().await.ok()?;
-    if !r.status().is_success() {
+    if !r.status().is_success() || r.url().scheme() != "https" || r.url().origin() != origin.origin() {
         return None;
     }
-    let text = r.text().await.ok()?;
+    let mut bytes = Vec::new();
+    let mut stream = r.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if bytes.len() + chunk.len() > 2_097_152 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).ok()?;
     let name = last_segment(origin)?;
     let mut out = Vec::new();
     for part in text.split("href=\"").skip(1) {
@@ -180,9 +196,15 @@ fn xml_unescape(s: &str) -> String {
 
 /// SHA-256 of a file, as lowercase hex.
 pub fn sha256_file(path: &std::path::Path) -> Result<String> {
+    sha256_reader(std::fs::File::open(path)?)
+}
+
+pub fn sha256_reader(mut f: std::fs::File) -> Result<String> {
+    use std::io::Seek;
+    f.rewind()?;
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
+
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {

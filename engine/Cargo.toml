@@ -5,6 +5,8 @@ edition = "2021"
 description = "Fast segmented downloader (phase 1 engine)"
 
 [dependencies]
+httpdate = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "process", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
 futures-util = "0.3"
@@ -20,7 +22,7 @@ librqbit = { version = "9.1.0", default-features = false, features = ["default-t
 sha2 = "0.11.3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 [profile.release]
 lto = true
