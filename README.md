@@ -23,6 +23,10 @@ cd app; npx @tauri-apps/cli@2 build --bundles nsis   # desktop app and installer
 
 The installer packs in yt-dlp, gallery-dl, Deno and ffmpeg from a `tools/` folder next to `engine/` and `app/`. That folder isn't in this repository; download those programs into it before building.
 
+## Browser setup
+
+Update the desktop app and unpacked extension together. Open **Help → Browser extension** in anydl and paste the private code into **Pair with desktop app** in the extension popup. Login cookies are opt-in. See the [desktop guide](app/README.md) for installation and handover recovery.
+
 ## Responsible use
 
 anydl is a general-purpose download manager. Download only content you own, content that is freely licensed, or content you otherwise have the right to save, and respect each site's terms. anydl doesn't break DRM: Netflix, Spotify and other Widevine-protected services are out of scope, and DRM-protected media is refused.

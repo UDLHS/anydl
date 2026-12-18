@@ -2,9 +2,11 @@
 # Tools run one after another per file (interleaved) so Wi-Fi changes hit all
 # tools roughly equally. Every result is hash-checked.
 param(
+    [ValidateRange(1,100)][int]$Rounds = 1,
     [string]$Aria2 = "",
+    [string]$AnyDl = "$PSScriptRoot\..\engine\target\release\anydl.exe",
     [string]$Out = "$env:TEMP\anydl-bench",
-    [string]$Results = "$PSScriptRoot\results.md",
+    [string]$Results = "$PSScriptRoot\run-$(Get-Date -Format yyyyMMdd-HHmmss).md",
     [switch]$SkipIdm,
     [string[]]$Urls = @(
         "https://dl.google.com/go/go1.23.4.windows-amd64.zip",
@@ -13,7 +15,21 @@ param(
     )
 )
 
-$anydl = Join-Path $PSScriptRoot "..\engine\target\release\anydl.exe"
+$ErrorActionPreference = 'Stop'
+function Get-BenchmarkDigest([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hex = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        if ($hex -notmatch '^[0-9A-F]{64}$') { throw 'Invalid SHA-256 result' }
+        return $hex
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
+if (!(Test-Path -LiteralPath $AnyDl -PathType Leaf)) { throw "Build the anydl CLI first." }
 $idm = "C:\Program Files (x86)\Internet Download Manager\IDMan.exe"
 
 $tools = [ordered]@{
@@ -42,7 +58,9 @@ if (-not $SkipIdm -and (Test-Path $idm)) {
     }
 }
 
-Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
+# Never delete or reuse a caller-supplied folder.
+$Out = Join-Path $Out ([guid]::NewGuid().ToString("N"))
+if (Test-Path -LiteralPath $Results) { throw "Choose a new report filename. Existing report preserved." }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 $rows = @()
@@ -51,35 +69,49 @@ foreach ($u in $Urls) {
     $i++
     $name = "file$i" + [IO.Path]::GetExtension(([uri]$u).AbsolutePath)
     $refHash = $null
-    foreach ($t in $tools.Keys) {
-        $d = Join-Path $Out ("{0}-{1}" -f $i, ($t -replace '[^a-zA-Z0-9]', ''))
-        New-Item -ItemType Directory -Force $d | Out-Null
-        Write-Host "[$i] $t  $u"
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        try { & $tools[$t] $u $d $name } catch { Write-Host "  failed: $_" }
-        $sw.Stop()
-        $f = Join-Path $d $name
-        if (Test-Path $f) {
-            $size = (Get-Item $f).Length
-            $hash = (Get-FileHash $f -Algorithm SHA256).Hash
-            if (-not $refHash) { $refHash = $hash }
-            $ok = if ($hash -eq $refHash) { "OK" } else { "MISMATCH" }
-            $mbps = $size / 1MB / $sw.Elapsed.TotalSeconds
-            $rows += [pscustomobject]@{ File = $i; Url = $u; Tool = $t; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); MBps = [math]::Round($mbps, 2); Hash = $ok }
-            Write-Host ("  {0:N1}s  {1:N2} MB/s  {2}" -f $sw.Elapsed.TotalSeconds, $mbps, $ok)
-            Remove-Item -Force $f
-        } else {
-            $rows += [pscustomobject]@{ File = $i; Url = $u; Tool = $t; Seconds = "-"; MBps = "-"; Hash = "FAILED" }
-            Write-Host "  FAILED"
+    for ($round=1; $round -le $Rounds; $round++) {
+        $order = @($tools.Keys | Get-Random -Count $tools.Count)
+        foreach ($t in $order) {
+            $d = Join-Path $Out ("{0}-{1}-{2}" -f $i, $round, ($t -replace '[^a-zA-Z0-9]', ''))
+            New-Item -ItemType Directory -Force $d | Out-Null
+            Write-Host "[$i] round $round of $Rounds - $t"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $failed = $false
+            try {
+                & $tools[$t] $u $d $name
+                if ($t -notlike "IDM*" -and $LASTEXITCODE -ne 0) { $failed = $true }
+            } catch { $failed = $true }
+            $sw.Stop()
+            $f = Join-Path $d $name
+            if (!$failed -and (Test-Path -LiteralPath $f -PathType Leaf) -and (Get-Item -LiteralPath $f).Length -gt 0) {
+                $size = (Get-Item $f).Length
+                $hash = Get-BenchmarkDigest $f
+                if (-not $refHash) { $refHash = $hash }
+                $ok = if ($hash -eq $refHash) { "OK" } else { "MISMATCH" }
+                $mbps = $size / 1MB / $sw.Elapsed.TotalSeconds
+                $rows += [pscustomobject]@{ File = $i; Round = $round; Url = ([uri]$u).GetLeftPart([UriPartial]::Path); Tool = $t; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 4); MBps = [math]::Round($mbps, 2); Hash = $ok; Digest = $hash }
+                Write-Host ("  {0:N1}s  {1:N2} MiB/s  {2}" -f $sw.Elapsed.TotalSeconds, $mbps, $ok)
+                Remove-Item -LiteralPath $f -Force
+            } else {
+                $rows += [pscustomobject]@{ File = $i; Round = $round; Url = ([uri]$u).GetLeftPart([UriPartial]::Path); Tool = $t; Seconds = "-"; MBps = "-"; Hash = "FAILED" }
+                Write-Host "  FAILED"
+            }
         }
     }
 }
-
 $md = @("# Benchmark results", "", "_Run: $(Get-Date -Format 'yyyy-MM-dd HH:mm')_", "")
 foreach ($g in ($rows | Group-Object File)) {
-    $md += "## File $($g.Name): $($g.Group[0].Url)", "", "| Tool | Time (s) | Speed (MB/s) | Hash |", "|---|---|---|---|"
+    $reference = $g.Group | Where-Object Hash -eq "OK" | Select-Object -First 1 -ExpandProperty Digest
+    $md += "## File $($g.Name): $($g.Group[0].Url)", "", "Reference SHA-256 $reference", "", "| Round | Tool | Time (s) | Speed (MiB/s) | Hash |", "|---|---|---|---|---|"
     foreach ($r in ($g.Group | Sort-Object { if ($_.Seconds -is [string]) { 1e9 } else { $_.Seconds } })) {
-        $md += "| $($r.Tool) | $($r.Seconds) | $($r.MBps) | $($r.Hash) |"
+        $md += "| $($r.Round) | $($r.Tool) | $($r.Seconds) | $($r.MBps) | $($r.Hash) |"
+    }
+    $md += "", "| Tool | Successful trials | Median (s) |", "|---|---|---|"
+    foreach ($tool in ($g.Group | Group-Object Tool)) {
+        $times = @($tool.Group | Where-Object Hash -eq "OK" | Sort-Object Seconds | Select-Object -ExpandProperty Seconds)
+        $n = $times.Count
+        $median = if ($n) { ($times[[math]::Floor(($n - 1) / 2)] + $times[[math]::Floor($n / 2)]) / 2 } else { "-" }
+        $md += "| $($tool.Name) | $n / $Rounds | $median |"
     }
     $md += ""
 }
