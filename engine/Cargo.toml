@@ -1,0 +1,28 @@
+[package]
+name = "anydl"
+version = "0.1.0"
+edition = "2021"
+description = "Fast segmented downloader (phase 1 engine)"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "process", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream"] }
+futures-util = "0.3"
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+url = "2"
+percent-encoding = "2"
+arboard = "3"
+librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
+sha2 = "0.11.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

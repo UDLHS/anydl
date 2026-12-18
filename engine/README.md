@@ -1,0 +1,75 @@
+# anydl engine (phase 1)
+
+Fast, IDM-style segmented downloader. Command line for now; the desktop UI and browser extension come later.
+
+## Build
+```powershell
+cd "D:\My things\downloader\engine"
+cargo build --release
+```
+The program is `target\release\anydl.exe`.
+
+## Use
+```powershell
+anydl https://example.com/big.iso          # one link
+anydl -c                                   # every link in the clipboard (copy a whole message, then run this)
+anydl -i links.txt                         # every link in a text file
+anydl -o D:\Downloads -n 16 <link>         # folder, at most 16 connections
+anydl --fixed -n 8 <link>                  # exactly 8 connections, no auto-tuning
+anydl --info <link>                        # just show what the link is
+```
+- Saves to your Downloads folder by default.
+- **Ctrl+C pauses.** Run the same command again to resume. Resume also works after a crash or power cut.
+- Set `ANYDL_DEBUG=1` to see the connection controller's decisions.
+
+## Any link (phase 2)
+Paste any link. anydl tries these in order until something is found:
+1. **Direct file** → our multi-connection engine
+2. **Video or audio** (YouTube, TikTok, X, Facebook, Instagram, about 1,800 sites, plus videos embedded in any page) → yt-dlp
+3. **Images and galleries** (Instagram photos, X images, TikTok slideshows, Imgur, Pinterest, Reddit, Wikimedia, about 300 sites) → gallery-dl
+4. **Anything else** → anydl reads the page and finds the files it links to (installers, archives, videos, PDFs). It downloads up to 3 straight away; with more (download pages with many versions) it lists them so you can paste the one you want, or use `--all`.
+
+Needs the `tools` folder (yt-dlp, gallery-dl, Deno, ffmpeg) at `D:\My things\downloader\tools`. It's found automatically.
+```powershell
+anydl "https://www.youtube.com/watch?v=..."          # best quality, video + audio merged
+anydl -q 720 <link>                                  # at most 720p (also 1080, 1440, 2160, 4k)
+anydl -a <link>                                      # audio only, MP3
+anydl -a m4a <link>                                  # audio only, M4A
+anydl <playlist or channel link>                     # whole playlist, into its own folder, 3 at a time
+anydl --items 1-5 <playlist link>                    # only some items
+anydl --info <playlist link>                         # list what's in it
+anydl --cookies-from-browser edge <instagram link>   # sites that need you logged in
+```
+- **How it works:** yt-dlp finds the real streams, **our engine downloads them** (multi-connection, with the headers and chunk size the site expects), and ffmpeg merges video + audio or converts the audio.
+- **Fallback:** if a site refuses our engine (TikTok), or the stream is HLS/DASH fragments (SoundCloud), yt-dlp downloads that stream itself, 8 fragments at a time.
+- **Tested working:** YouTube (video, audio, playlists), TikTok, X (1080p video), Facebook (public), SoundCloud, Imgur, Wikimedia, W3Schools embedded video, 7-Zip and VLC download pages. YouTube was 16% faster than yt-dlp's own download (110 s vs 130 s, 96 MB).
+- **Login needed:** Instagram, Reddit and Vimeo now block anonymous access, so pass `--cookies-from-browser`. Chrome's cookie encryption on Windows often blocks this; the browser extension (phase 4) will pass logins directly.
+- DRM-protected media (Netflix, Spotify, etc.) is detected and refused.
+
+## Speed v3 (phase 5)
+- **Mirrors:** many open-source sites (VideoLAN, openSUSE and other MirrorCache, MirrorBrain or mirrorbits sites) send you to one random mirror, often a slow, far one. While the download runs, anydl asks the site for its mirror list (`<link>.meta4` Metalink, or `<link>?mirrorlist`). It then tests up to 16 mirrors, keeps the 4 fastest that have the same size and the same first 16 KB, and downloads from all of them at once. The fastest servers get the most of the file. A failing server is dropped while others still work.
+- **Checksum:** when the site publishes a SHA-256 (Metalink), the finished file is checked against it. If the check fails, the file is deleted.
+- **Per-site memory:** the best connection count for each server is saved in `%LOCALAPPDATA%\anydl\hosts.json` for 30 days, so the next download starts at full speed instead of ramping up.
+- **Expired links:** signed download links (CDNs, file hosts) stop working after a while. On a 403 or 404, anydl asks the original link for a fresh one and carries on.
+- Cookies are never sent to mirrors, and logged-in downloads don't use mirrors.
+- `anydl --info <link>` lists the mirrors found and the published checksum.
+- **Not done:** HTTP/2 and HTTP/3. A single file over several HTTP/1.1 connections is already as fast as HTTP/2. HTTP/3 support in reqwest is still experimental.
+- **Honest limit:** on a slow line (about 1 MB/s here), one good server already fills it. Mirrors help when the server you're sent to is slower than your line.
+
+## What it does today
+- **Dynamic segmentation:** a free connection takes the largest piece still downloading and splits it in half, the same way IDM does.
+- **Adaptive connections:** starts with 8 and tries 4 more at a time, keeping them only if total speed rises by more than 10%. Re-checks every 30 s.
+- **Keep-alive chunks:** each connection asks for about 4 s of data at a time and reuses the same connection, so splitting never drops a connection.
+- **Handles "too busy" replies:** on a 429/503 it drops to what the server tolerates and honors `Retry-After`, then probes back up by one connection every 5 s.
+- **Writes straight into the final file** (sparse on NTFS). There's no "assembling" step at the end.
+- **Crash-safe resume** via the `.anydl` sidecar, which checks the file's size, ETag and Last-Modified before reusing progress.
+- **Finds links anywhere:** pasted text, clipboard or files.
+- **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet. Pages and streams arrive in phase 2, and torrents in the torrent phase.
+- **Uses Windows' own TLS (Schannel)**, like curl and Edge. It identifies honestly first and uses a browser user agent only if the server refuses.
+
+## Code map
+- `src/main.rs`: command line and link handling
+- `src/resolve.rs`: pulls links out of text and decides what each one is
+- `src/probe.rs`: size, range support and file name
+- `src/engine.rs`: segment scheduler, workers, controller, disk writes
+- `src/meta.rs`: resume file
