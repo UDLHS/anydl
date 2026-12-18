@@ -34,7 +34,7 @@ The first build takes about 8 minutes; later builds take about 2.
 - **Toolbar:** Add URL, Resume, Stop, Stop All, Delete, Delete Done, Options, Start/Stop Queue, and a **paste box**.
 - **Category tree:** All Downloads → Compressed, Documents, Music, Programs, Video, Images. Also Unfinished, Finished, and the Main download queue. Files are saved into `Downloads\<category>`; turn this off in Options.
 - **Download File Info** before every download: title, thumbnail and **quality buttons (4K…360p, MP3, M4A)** for videos. Playlists, galleries and "page with many files" each get a tick-list.
-- **Status window** per download: speed, time left, connections, the per-connection segment bar and a speed graph. Pause/Resume keeps progress, even across app restarts.
+- **Status window** per download: speed, time left, connections, the per-connection segment bar and a speed graph. Direct downloads resume when the server supports ranges and provides a reliable version identifier. Other direct downloads restart from zero.
 - **Clipboard watcher:** copy a file or video link and a "Download" toast pops up.
 - **Ctrl+V anywhere** pastes links (several at once are queued). Del deletes, Enter opens, Ctrl+N adds a link. Right-click a row for its menu.
 - **Tray icon:** closing the window keeps anydl running, so the browser extension keeps working. Use Exit in the tray menu to quit.
@@ -57,18 +57,26 @@ Folder: `D:\My things\downloader\extension`
 **Install:**
 1. Open `chrome://extensions` (or `edge://extensions`).
 2. Turn on **Developer mode**.
-3. Click **Load unpacked** and pick the `extension` folder.
+3. Click **Load unpacked** and pick the installed extension folder. If upgrading, reload the unpacked extension and refresh open media tabs.
+4. In anydl, open **Help → Browser extension**. Copy the private code into **Pair with desktop app** in the extension popup. Choose **Pair** and check that the popup says **connected**.
+5. Leave **Use browser login cookies** off unless the download requires a signed-in session. Enabling it sends cookies for both the current page and the target link to the paired application. Keep the pairing code private.
 
 **What it does:**
 - A **"Download this video" button on the top-right corner of every video** while you hover or play it. In feeds (Instagram, X, Facebook, Reddit) it sends the post's own link, not the feed page.
-- **YouTube playlists:** hovering a playlist card shows **Download playlist**. anydl lists every video with its length, and you tick the ones you want ("8 of 10 ticked"). On a video playing inside a playlist you get two buttons: **Download this video** and **Whole playlist**. Private lists (Watch later, Liked videos) work because your YouTube cookies come along.
+- **YouTube playlists:** hovering a playlist card shows **Download playlist**. anydl lists every video with its length, and you tick the ones you want ("8 of 10 ticked"). On a video playing inside a playlist you get two buttons: **Download this video** and **Whole playlist**. Private lists may require enabling login cookies.
 - **Right-click** menu: "Download with anydl" for links, videos, images and pages.
 - **Clicked magnet links go to anydl** (while it's running; otherwise your usual torrent app gets them).
 - **Takes over browser downloads** while anydl is running. If anydl isn't running, the browser downloads normally. You can turn this off in the extension's popup.
-- **Logins:** it passes your cookies for that site to anydl, so logged-in Instagram, Facebook and private videos work without `--cookies-from-browser`.
-- It also remembers media the page loaded (HLS/MP4) as a fallback when the page link alone isn't enough.
+- **Logins** are optional. Stored browser cookies are encrypted. Some operations use a temporary Netscape cookie file during inspection or downloading. The app removes these files when the operation ends and cleans up interrupted sessions at startup. Paused or failed jobs can retain encrypted cookies for retries. Remove the job to release them.
+- Media URLs observed by the extension can be used as a fallback when the page link fails.
 
-The extension talks to the app on `http://127.0.0.1:47321`. Only browser extensions and local programs are accepted; web pages are refused (HTTP 403).
+### Handover and recovery
+
+The app listens on the loopback interface at port 47321. Paired requests and receipts use AES-256-GCM. Windows DPAPI protects the desktop copy of the pairing key. The extension stores its copy in browser-local extension storage. Anyone with the code can pair, so keep it private.
+
+Chrome continues the transfer until the app has saved the encrypted request and returned a valid receipt. If the app closes after accepting the request, the next launch reopens the download dialog. Closing that dialog dismisses the request. If a receipt is lost or Chrome finishes first, both a browser copy and an anydl prompt may remain. Check the browser history before starting another copy.
+
+The queue and resume metadata may contain private URLs. Keep the application data and download folders private. The extension and desktop app must both be updated for pairing.
 
 ## Lab pages
 - `lab/classic-layout.html`: the approved design demo.

@@ -30,8 +30,23 @@ fn get_settings(m: M) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(m: M, s: Settings) {
-    m.set_settings(s)
+fn save_settings(m: M, s: Settings) -> Result<(), String> {
+    m.set_settings(s).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pairing_code(m: M) -> Result<String, String> {
+    bridge::pairing_code(&m.data_dir).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn browser_inbox(m: M) -> Result<Vec<bridge::LinkEvent>, String> {
+    bridge::pending(&m.data_dir).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn dismiss_link(m: M, token: u64) -> Result<(), String> {
+    m.save().map_err(|e| e.to_string())?;
+    bridge::dismiss(&m.data_dir, token).map_err(|e| e.to_string())?;
+    m.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -47,11 +62,23 @@ fn tools_status(m: M) -> serde_json::Value {
 /// Look at a link before downloading. `token` carries the browser's cookies
 /// and Referer; `fallbacks` are media URLs the extension saw on the page.
 #[tauri::command]
-async fn inspect_link(app: tauri::AppHandle, m: M<'_>, url: String, token: Option<u64>, fallbacks: Option<Vec<String>>) -> Result<inspect::LinkInfo, String> {
+async fn inspect_link(
+    app: tauri::AppHandle,
+    m: M<'_>,
+    url: String,
+    token: Option<u64>,
+    fallbacks: Option<Vec<String>>,
+) -> Result<inspect::LinkInfo, String> {
     let ext = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
+    let session = bridge::cookie_session(&m.data_dir, ext.cookies.as_ref()).map_err(|e| e.to_string())?;
+    let mut ext = ext;
+    ext.cookies = session.as_ref().map(|p| p.to_path_buf());
     let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
     // Failed like an outdated yt-dlp fails: update it and look again.
-    if info.kind == "error" && info.error.as_deref().is_some_and(|e| e.contains("yt-dlp may be out of date")) && updater::update_after_error(&m, &app).await {
+    if info.kind == "error"
+        && info.error.as_deref().is_some_and(|e| e.contains("yt-dlp may be out of date"))
+        && updater::update_after_error(&m, &app).await
+    {
         info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
     }
     if info.kind != "error" {
@@ -135,18 +162,30 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
     let site = Some(info.site.clone()).filter(|s| !s.is_empty());
     let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
     let ids = match info.kind.as_str() {
-        "file" => vec![m.add(new_job(&m, &AddReq { url: info.url.clone(), ..r }, Kind::File, info.filename, info.category), r.start)],
+        "file" => {
+            vec![m.add(new_job(&m, &AddReq { url: info.url.clone(), ..r }, Kind::File, info.filename, info.category), r.start)]
+        }
         "media" => vec![m.add(new_job(&m, &r, Kind::Media, info.filename, info.category), r.start)],
         "playlist" => info
             .entries
             .iter()
             .map(|e| {
-                let er = AddReq { url: e.url.clone(), site: r.site.clone(), dir: Some(m.dir_for("Video").join(anydl::probe::sanitize_filename(&info.title)).display().to_string()), ..AddReq::blank() };
+                let er = AddReq {
+                    url: e.url.clone(),
+                    site: r.site.clone(),
+                    dir: Some(m.dir_for("Video").join(anydl::probe::sanitize_filename(&info.title)).display().to_string()),
+                    ..AddReq::blank()
+                };
                 m.add(new_job(&m, &er, Kind::Media, format!("{}.mp4", e.title), "Video".into()), r.start)
             })
             .collect(),
         "images" => vec![m.add(new_job(&m, &r, Kind::Images, info.title, "Images".into()), r.start)],
-        "torrent" => vec![m.add(new_job(&m, &AddReq { source: info.source.clone(), ..r }, Kind::Torrent, info.title, info.category), r.start)],
+        "torrent" => {
+            vec![m.add(
+                new_job(&m, &AddReq { source: info.source.clone(), ..r }, Kind::Torrent, info.title, info.category),
+                r.start,
+            )]
+        }
         _ => {
             let mut j = new_job(&m, &r, Kind::File, r.url.rsplit('/').next().unwrap_or("link").to_string(), "General".into());
             j.status = Status::Error;
@@ -316,6 +355,10 @@ fn startup_link() -> Option<String> {
 fn quit(app: tauri::AppHandle, m: M) {
     m.stop_all();
     std::thread::sleep(std::time::Duration::from_millis(600));
+    if let Err(e) = m.save() {
+        eprintln!("Queue save failed: {e}");
+        return;
+    }
     app.exit(0);
 }
 
@@ -328,7 +371,15 @@ fn main() {
                 use tauri::Emitter;
                 let _ = app.emit(
                     "external-link",
-                    bridge::LinkEvent { token: None, url, page_url: None, title: None, filename: None, kind: "link".into(), sniffed: vec![] },
+                    bridge::LinkEvent {
+                        token: None,
+                        url,
+                        page_url: None,
+                        title: None,
+                        filename: None,
+                        kind: "link".into(),
+                        sniffed: vec![],
+                    },
                 );
             }
         }))
@@ -336,7 +387,7 @@ fn main() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("anydl-data"));
             bridge::clean_old_cookies(&data_dir);
-            let mgr = Manager::new(app.handle().clone(), data_dir);
+            let mgr = Manager::new(app.handle().clone(), data_dir)?;
             app.manage(mgr.clone());
             tauri::async_runtime::spawn(mgr.clone().run());
             tauri::async_runtime::spawn(bridge::serve(app.handle().clone(), mgr.clone()));
@@ -369,6 +420,10 @@ fn main() {
                     "quit" => {
                         m2.stop_all();
                         std::thread::sleep(std::time::Duration::from_millis(600));
+                        if let Err(e) = m2.save() {
+                            eprintln!("Queue save failed: {e}");
+                            return;
+                        }
                         app.exit(0)
                     }
                     _ => {}
@@ -384,13 +439,16 @@ fn main() {
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 let to_tray = w.app_handle().state::<Arc<Manager>>().settings().close_to_tray;
-                if to_tray {
+                if to_tray || w.app_handle().state::<Arc<Manager>>().save().is_err() {
                     api.prevent_close();
                     let _ = w.hide();
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            browser_inbox,
+            dismiss_link,
+            pairing_code,
             list_downloads,
             get_settings,
             save_settings,

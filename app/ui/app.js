@@ -111,8 +111,21 @@ async function refresh(){
 /* ---------- dialogs ---------- */
 function center(d){ const r=d.getBoundingClientRect(); d.style.left=Math.max(10,(innerWidth-r.width)/2)+'px'; d.style.top=Math.max(10,(innerHeight-r.height)/2.6)+'px'; }
 function show(id, modal=true){ const d=$(id); if(modal) $('#dim').classList.add('show'); d.classList.add('show'); center(d); return d; }
-function hide(id){ $(id).classList.remove('show'); if(!$$('.dlg.show').some(d=>d.id!=='dProg')) $('#dim').classList.remove('show'); if(id==='#dProg') progId=null; }
-function hideAll(){ $$('.dlg').forEach(d=>d.classList.remove('show')); $('#dim').classList.remove('show'); progId=null; }
+function hide(id){
+  if(id==='#dInfo'){
+    if(pending?.saving) return;
+    const token=pending?.token;
+    pending=null;
+    if(token!=null) call('dismiss_link',{token}).then(checkInbox).catch(saveError);
+    else queueMicrotask(checkInbox);
+  }
+  if(id==='#dMsg') $('#mBody').replaceChildren();
+ $(id).classList.remove('show'); if(!$$('.dlg.show').some(d=>d.id!=='dProg')) $('#dim').classList.remove('show'); if(id==='#dProg') progId=null; }
+function hideAll(){
+  if(pending?.saving) return;
+  if(pending) hide('#dInfo');
+  $('#mBody').replaceChildren();
+  $$('.dlg').forEach(d=>d.classList.remove('show')); $('#dim').classList.remove('show'); progId=null; }
 $$('[data-close]').forEach(b=>b.onclick=()=>hide('#'+b.closest('.dlg').id));
 $('#dim').onclick=hideAll;
 $$('.dlg .dt').forEach(bar=>{
@@ -169,15 +182,16 @@ $('#pasteBox').onkeydown=e=>{ if(e.key==='Enter') $('#pasteGo').click(); };
 function links(text){ return [...new Set((text.match(/(https?:\/\/|magnet:\?)[^\s"'<>]+/gi)||[]).map(u=>u.replace(/[),.;!\]}]+$/,'')))]; }
 
 async function openInfo(url, ext){
-  const list = links(url); if(list.length>1){ return addMany(list); }
+  if(pending?.saving) return;
+  const list = ext?.token!=null ? [url] : links(url); if(list.length>1){ return addMany(list); }
   url = list[0] || url;
   pending = { url, token: ext?.token ?? null, info: null, ext };
   $('#infoBody').innerHTML = `<div class="loading"><div class="spin"></div>Getting link info…</div><div class="row"><label>URL</label><div class="v muted">${esc(url)}</div></div>`;
   $('#infoBtns').style.display='none';
   show('#dInfo');
-  const myUrl = url;
+  const myDialog = pending;
   let info = await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [] }).catch(e=>({kind:'error', error:String(e)}));
-  if(!pending || pending.url!==myUrl) return;   // dialog was closed or reused
+  if(pending!==myDialog) return;   // dialog was closed or reused
   pending.info = info;
   drawInfo();
 }
@@ -282,8 +296,10 @@ function onQuality(){
   updatePath();
 }
 async function updatePath(){
+  const dialog=pending;
   const info = pending.info, cat = $('#infoCat').value;
   const dir = pending.dirOverride || await call('dir_for',{category:cat});
+  if(dialog!==pending) return;
   const q = chosenQuality();
   let name = pending.nameOverride || info.filename || '';
   if(info.kind==='media'){ const base = name.replace(/\.[^.]+$/,''); name = base + (q==='mp3'?'.mp3':q==='m4a'?'.m4a':'.mp4'); }
@@ -318,11 +334,20 @@ async function addFromInfo(start){
       await call('add_download', { req: { ...base, category: f.category, url: f.url, kind: 'file', name: f.name, dir: d } });
     }
   }
-  pending = null; hide('#dInfo'); await refresh();
+  pending.saving=false;
+  hide('#dInfo'); await refresh();
   if(start && (info.kind==='file'||info.kind==='media'||info.kind==='torrent')){ const j = jobs[0]; if(j) { selected=new Set([j.id]); openProg(j.id); } }
 }
-$('#startDl').onclick=()=>addFromInfo(true);
-$('#later').onclick=()=>addFromInfo(false);
+async function submitInfo(start){
+  const dialog=pending;
+  if(!dialog?.info || dialog.saving || dialog.info.kind==='error') return;
+  dialog.saving=true;
+  $('#startDl').disabled=$('#later').disabled=true;
+  try {await addFromInfo(start)}
+  catch(e){dialog.saving=false;$('#startDl').disabled=$('#later').disabled=false;saveError(e)}
+}
+$('#startDl').onclick=()=>submitInfo(true);
+$('#later').onclick=()=>submitInfo(false);
 
 /* ---------- Site Grabber ---------- */
 const GRAB_TYPES = {
@@ -442,10 +467,17 @@ async function act(a){
     case 'copy': if(j) navigator.clipboard?.writeText(j.url); return;
     case 'props': if(j) openProg(j.id); return;
     case 'options': return openOptions();
-    case 'dark': settings.dark=!settings.dark; applyTheme(); await call('save_settings',{s:settings}); return;
+    case 'dark':
+      settings.dark=!settings.dark; applyTheme();
+      try { await call('save_settings',{s:settings}) }
+      catch(e){settings=await call('get_settings');applyTheme();saveError(e)}
+      return;
     case 'side': $('#side').style.display = $('#side').style.display==='none' ? '' : 'none'; return;
     case 'quit': return call('quit');
-    case 'ext': return message('Browser extension', `The anydl extension adds a <b>Download</b> button to the corner of videos, a right-click “Download with anydl” menu, and hands browser downloads to anydl.<br><br>Install it in Chrome or Edge:<br>1. Open <b>chrome://extensions</b> and turn on <b>Developer mode</b>.<br>2. Click <b>Load unpacked</b> and pick the folder:<br><code style="user-select:text">D:\\My things\\downloader\\extension</code><br><br>anydl must be running for the extension to work.`);
+    case 'ext': {
+      const code=await call('pairing_code');
+      return message('Browser extension', `Load the <b>extension</b> folder using Load unpacked in Chrome or Edge. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
+    }
     case 'about': return message('About anydl', `<b>anydl</b> 0.1.0 — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`);
   }
   refresh();
@@ -516,7 +548,7 @@ $('#oBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=
 $('#oSave').onclick = async()=>{
   settings = { ...settings, download_dir: $('#oDir').value, category_folders: $('#oCat').checked, max_parallel: +$('#oPar').value, max_conns: +$('#oConns').value,
     speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked };
-  await call('save_settings', { s: settings }); applyTheme(); hide('#dOpts');
+  try {await call('save_settings', { s: settings })} catch(e){settings=await call('get_settings');return saveError(e)} applyTheme(); hide('#dOpts');
 };
 
 /* ---------- toasts ---------- */
@@ -532,6 +564,19 @@ function toast(title, sub, cls='', buttons=[], ms=8000){
 on('tauri://drag-drop', ev=>{ const p = (ev.paths||[]).find(x=>/\.torrent$/i.test(x)); if(p) openInfo(p); });
 on('ytdlp-updated', v=>toast('yt-dlp updated', `Now on ${v}, so video sites keep working.`, 'ok', [], 6000));
 on('clipboard-link', ev=>toast('Link copied', ev.url, '', [['Download', ()=>openInfo(ev.url), true]], 10000));
+let checkingInbox=false;
+function saveError(e){message('Could not save',esc(String(e)))}
+on('save-error',saveError);
+on('startup-warning',w=>message('Download list reset',esc(String(w)).replace(/\n/g,'<br>')));
+async function checkInbox(){
+  if(!T || checkingInbox || pending || $$('.dlg.show').some(d=>d.id!=='dProg')) return;
+  checkingInbox=true;
+  try {
+    const [ev]=await call('browser_inbox');
+    if(ev && !pending && !$$('.dlg.show').some(d=>d.id!=='dProg')) await openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url,ev);
+  } catch(e){saveError(e)} finally {checkingInbox=false}
+}
+on('inbox-changed',checkInbox);
 on('external-link', ev=>{
   // From the browser extension: straight to Download File Info.
   openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url, ev);
@@ -550,6 +595,7 @@ on('job-finished', ev=>{ refresh();
   // Started by clicking a magnet link or opening a .torrent file.
   const first = await call('startup_link').catch(()=>null);
   if(first) openInfo(first);
+  if(T){checkInbox();setInterval(checkInbox,5000)}
 })();
 
 /* ---------- fake backend for checking the UI in a browser ---------- */

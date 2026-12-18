@@ -137,6 +137,7 @@ pub struct Manager {
     pub data_dir: PathBuf,
     app: AppHandle,
     dirty: Mutex<bool>,
+    persistence: Mutex<()>,
     torrents: tokio::sync::OnceCell<anydl::torrent::Torrents>,
 }
 
@@ -145,7 +146,7 @@ pub fn now() -> u64 {
 }
 
 fn global_for(s: &Settings) -> engine::Global {
-    engine::Global::new(64, (s.speed_limit_kb > 0).then_some(s.speed_limit_kb * 1024))
+    engine::Global::new(64, (s.speed_limit_kb > 0).then_some(s.speed_limit_kb.saturating_mul(1024)))
 }
 
 impl Manager {
@@ -154,24 +155,54 @@ impl Manager {
         self.jobs.lock().unwrap().iter().any(|j| j.status == Status::Running && matches!(j.kind, Kind::Media | Kind::Images))
     }
 
-    pub fn new(app: AppHandle, data_dir: PathBuf) -> Arc<Manager> {
-        let _ = std::fs::create_dir_all(&data_dir);
-        let settings: Settings = std::fs::read(data_dir.join("settings.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        let mut saved: Saved = std::fs::read(data_dir.join("downloads.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    pub fn new(app: AppHandle, data_dir: PathBuf) -> Result<Arc<Manager>> {
+        std::fs::create_dir_all(&data_dir)?;
+        // A damaged file must not keep the app from opening: set it aside
+        // (never delete it), start fresh, and tell the user once the window is up.
+        let mut warnings = vec![];
+        let load = |path: PathBuf| -> Result<Option<Vec<u8>>> {
+            if !path.try_exists()? {
+                return Ok(None);
+            }
+            Ok(Some(std::fs::read(&path)?))
+        };
+        fn parse<T: serde::de::DeserializeOwned + Default>(path: &Path, bytes: Option<Vec<u8>>, warnings: &mut Vec<String>) -> T {
+            let Some(bytes) = bytes else { return T::default() };
+            match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    let aside = path.with_extension(format!("broken-{}.json", now()));
+                    let kept = std::fs::rename(path, &aside).is_ok();
+                    warnings.push(format!(
+                        "{} was damaged ({e}), so anydl started with a fresh one. {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        if kept { format!("The old file was kept as {}.", aside.display()) } else { "The old file was left in place.".into() }
+                    ));
+                    T::default()
+                }
+            }
+        }
+        let (sp, dp) = (data_dir.join("settings.json"), data_dir.join("downloads.json"));
+        let settings: Settings = parse(&sp, load(sp.clone())?, &mut warnings);
+        let mut saved: Saved = parse(&dp, load(dp.clone())?, &mut warnings);
+        if !warnings.is_empty() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await; // let the window load
+                let _ = app.emit("startup-warning", warnings.join("\n\n"));
+            });
+        }
         // Anything running when the app closed is now paused.
         for j in &mut saved.jobs {
+            if j.status == Status::Done {
+                j.cookies = None;
+            }
             if j.status == Status::Running {
                 j.status = Status::Paused;
             }
         }
         let next = saved.next_id.max(saved.jobs.iter().map(|j| j.id + 1).max().unwrap_or(1));
-        Arc::new(Manager {
+        Ok(Arc::new(Manager {
             jobs: Mutex::new(saved.jobs),
             next_id: Mutex::new(next),
             global: Mutex::new(global_for(&settings)),
@@ -180,9 +211,10 @@ impl Manager {
             tools: media::Tools::find(),
             data_dir,
             app,
-            dirty: Mutex::new(false),
+            dirty: Mutex::new(true),
+            persistence: Mutex::new(()),
             torrents: tokio::sync::OnceCell::new(),
-        })
+        }))
     }
 
     /// The torrent engine, started on first use (it opens a listening port).
@@ -200,38 +232,62 @@ impl Manager {
 
     fn torrent_limit(&self) -> Option<u64> {
         let kb = self.settings.lock().unwrap().speed_limit_kb;
-        (kb > 0).then_some(kb * 1024)
+        (kb > 0).then_some(kb.saturating_mul(1024))
     }
 
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
     }
 
-    pub fn set_settings(&self, s: Settings) {
+    pub fn set_settings(&self, s: Settings) -> Result<()> {
+        let _guard = self.persistence.lock().unwrap();
+        anyhow::ensure!(
+            (1..=256).contains(&s.max_conns) && (1..=256).contains(&s.max_parallel),
+            "Invalid connection or queue limit"
+        );
+        crate::bridge::atomic(&self.data_dir.join("settings.json"), &serde_json::to_vec_pretty(&s)?)?;
         let limit_changed = self.settings.lock().unwrap().speed_limit_kb != s.speed_limit_kb;
         if limit_changed {
             *self.global.lock().unwrap() = global_for(&s); // applies to downloads started from now on
         }
-        let _ = std::fs::write(self.data_dir.join("settings.json"), serde_json::to_vec_pretty(&s).unwrap_or_default());
         let on = s.start_with_windows;
         std::thread::spawn(move || crate::assoc::set_autostart(on));
         *self.settings.lock().unwrap() = s;
         if let Some(t) = self.torrents.get() {
             t.set_limit(self.torrent_limit());
         }
+        Ok(())
     }
 
     fn mark(&self) {
         *self.dirty.lock().unwrap() = true;
     }
 
-    fn save(&self) {
-        let saved = Saved { jobs: self.jobs.lock().unwrap().clone(), next_id: *self.next_id.lock().unwrap() };
-        let path = self.data_dir.join("downloads.json");
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(&saved).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+    pub fn save(&self) -> Result<()> {
+        let _guard = self.persistence.lock().unwrap();
+        let saved = {
+            let next = self.next_id.lock().unwrap();
+            Saved { jobs: self.jobs.lock().unwrap().clone(), next_id: *next }
+        };
+        crate::bridge::atomic(&self.data_dir.join("downloads.json"), &serde_json::to_vec_pretty(&saved)?)?;
+        // Playlist entries can share a cookie file. Only collect unreferenced
+        // sessions after the new queue has reached disk.
+        let external = crate::bridge::externals().lock().unwrap();
+        if let Ok(rd) = std::fs::read_dir(self.data_dir.join("cookies")) {
+            for e in rd.flatten() {
+                let path = e.path();
+                let Some(stem) = path.file_stem().and_then(|n| n.to_str()).filter(|n| n.parse::<u64>().is_ok()) else { continue };
+                if !path.extension().is_some_and(|v| v == "bin" || v == "txt")
+                    || self.data_dir.join("inbox").join(format!("{stem}.msg")).exists()
+                    || external.values().any(|e| e.cookies.as_ref() == Some(&path))
+                    || saved.jobs.iter().any(|j| j.cookies.as_ref() == Some(&path))
+                {
+                    continue;
+                }
+                let _ = std::fs::remove_file(path);
+            }
         }
+        Ok(())
     }
 
     pub fn list(&self) -> Vec<JobView> {
@@ -366,16 +422,8 @@ impl Manager {
             gone
         };
         for j in removed {
-            if let Some(c) = &j.cookies {
-                let _ = std::fs::remove_file(c);
-            }
-            let leftovers = [".anydl-part", ".anydl"].map(|s| {
-                let mut p = j.dir.join(&j.name).into_os_string();
-                p.push(s);
-                PathBuf::from(p)
-            });
-            for p in leftovers {
-                let _ = std::fs::remove_file(p);
+            if j.kind == Kind::File && j.status != Status::Done {
+                remove_partials(j.clone());
             }
             if delete_files {
                 if let Some(p) = &j.path {
@@ -413,25 +461,29 @@ impl Manager {
             tick.tick().await;
             n += 1;
             let max = self.settings.lock().unwrap().max_parallel.max(1);
-            let to_start: Vec<u64> = {
+            let to_start: Vec<_> = {
+                let mut active = self.live.lock().unwrap();
                 let mut jobs = self.jobs.lock().unwrap();
-                let running = jobs.iter().filter(|j| j.status == Status::Running).count();
+                let running = active.len();
                 // Oldest first, like a queue.
-                let mut waiting: Vec<&mut Job> = jobs.iter_mut().filter(|j| j.status == Status::Queued).collect();
+                let mut waiting: Vec<&mut Job> =
+                    jobs.iter_mut().filter(|j| j.status == Status::Queued && !active.contains_key(&j.id)).collect();
                 waiting.sort_by_key(|j| j.added);
                 waiting
                     .into_iter()
                     .take(max.saturating_sub(running))
                     .map(|j| {
                         j.status = Status::Running;
-                        j.id
+                        let live = Arc::new(engine::Live::default());
+                        active.insert(j.id, live.clone());
+                        (j.clone(), live)
                     })
                     .collect()
             };
-            for id in to_start {
+            for (job, live) in to_start {
                 self.mark();
                 let me = self.clone();
-                tokio::spawn(async move { me.run_job(id).await });
+                tokio::spawn(async move { me.run_job(job, live).await });
             }
             // Copy live progress into the rows (so it survives a restart).
             {
@@ -448,18 +500,27 @@ impl Manager {
                 }
             }
             if n % 4 == 0 && std::mem::take(&mut *self.dirty.lock().unwrap()) {
-                self.save();
+                if let Err(e) = self.save() {
+                    self.mark();
+                    let _ = self.app.emit("save-error", e.to_string());
+                }
             }
         }
     }
 
-    async fn run_job(self: Arc<Self>, id: u64) {
-        let Some(job) = self.get(id) else { return };
-        let live = Arc::new(engine::Live::default());
+    async fn run_job(self: Arc<Self>, job: Job, live: Arc<engine::Live>) {
+        let id = job.id;
         live.set_stage("Connecting");
-        self.live.lock().unwrap().insert(id, live.clone());
-        let result = self.download(&job, &live).await;
-        self.live.lock().unwrap().remove(&id);
+        let result = async {
+            if live.cancelled() {
+                return Err(engine::Paused.into());
+            }
+            let session = crate::bridge::cookie_session(&self.data_dir, job.cookies.as_ref())?;
+            let mut task = job.clone();
+            task.cookies = session.as_ref().map(|p| p.to_path_buf());
+            self.download(&task, &live).await
+        }
+        .await;
         // The site changed under yt-dlp: get a newer one and try once more.
         if let Err(e) = &result {
             if media::looks_outdated(e) {
@@ -483,6 +544,7 @@ impl Manager {
                     j.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(j.name.clone());
                 }
                 j.path = Some(path);
+                j.cookies = None;
                 j.status = Status::Done;
                 j.finished = Some(now());
                 j.error = None;
@@ -500,6 +562,7 @@ impl Manager {
                 notify = Some(("error", j.name.clone()));
             }
         });
+        self.live.lock().unwrap().remove(&id);
         if let Some((what, name)) = notify {
             let _ = self.app.emit("job-finished", serde_json::json!({ "id": id, "what": what, "name": name }));
         }
@@ -539,7 +602,9 @@ impl Manager {
                     let client = engine::make_client(ua, None)?;
                     match probe::probe_with(&client, &job.url, &headers).await {
                         Ok(info) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
-                            last_err = Some(anyhow::anyhow!("the server sent a web page instead of the file (link expired or login needed)"));
+                            last_err = Some(anyhow::anyhow!(
+                                "the server sent a web page instead of the file (link expired or login needed)"
+                            ));
                         }
                         Ok(info) => {
                             got = Some((ua, client, info));
@@ -551,7 +616,7 @@ impl Manager {
                 let Some((ua, client, info)) = got else {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));
                 };
-                self.update(job.id, |j| j.resumable = info.ranges);
+                self.update(job.id, |j| j.resumable = info.ranges && info.validator().is_some());
                 let opts = engine::Options { headers, user_agent: ua.to_string(), ..opts };
                 let out = engine::download(&client, &info, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
                 Ok(out.path)
@@ -585,9 +650,52 @@ impl Manager {
     }
 }
 
+/// The partial files (`.anydl-part` + `.anydl`) a removed download left.
+/// A matching name alone doesn't prove ownership (another job or download
+/// may use it), so only sidecars recording this job's own link qualify.
+fn owned_partials(j: &Job) -> Vec<(PathBuf, PathBuf)> {
+    let Ok(link) = url::Url::parse(&j.url).map(|u| u.to_string()) else { return vec![] };
+    let name = anydl::probe::sanitize_filename(&j.name);
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name.as_str(), ""),
+    };
+    // The engine adds " (1)", " (2)"... when the plain name is taken.
+    (0..=20)
+        .map(|i| if i == 0 { name.clone() } else { format!("{stem} ({i}){ext}") })
+        .filter_map(|n| {
+            let side = j.dir.join(format!("{n}.anydl"));
+            let meta = anydl::meta::Meta::load(&side)?;
+            (meta.origin.as_deref().unwrap_or(&meta.url) == link).then(|| (j.dir.join(format!("{n}.anydl-part")), side))
+        })
+        .collect()
+}
+
+/// Delete them in the background: the paused engine may still hold the
+/// partial file open (and locked) for a moment.
+fn remove_partials(j: Job) {
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(500));
+            let left: Vec<_> = owned_partials(&j)
+                .into_iter()
+                .filter(|(part, side)| {
+                    let part_gone = std::fs::remove_file(part).is_ok() || !part.exists();
+                    // Keep the sidecar until the data is gone, so a retry can still prove ownership.
+                    !(part_gone && (std::fs::remove_file(side).is_ok() || !side.exists()))
+                })
+                .collect();
+            if left.is_empty() {
+                return;
+            }
+        }
+    });
+}
+
 /// Build a Cookie header for `url` from a Netscape cookies.txt.
 pub fn cookie_header_for(path: &Path, url: &str) -> Option<String> {
-    let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
     let text = std::fs::read_to_string(path).ok()?;
     let pairs: Vec<String> = text
         .lines()
@@ -598,8 +706,97 @@ pub fn cookie_header_for(path: &Path, url: &str) -> Option<String> {
                 return None;
             }
             let domain = f[0].trim_start_matches('.').to_ascii_lowercase();
-            (host == domain || host.ends_with(&format!(".{domain}"))).then(|| format!("{}={}", f[5], f[6]))
+            if domain.is_empty() || (host != domain && (f[1] != "TRUE" || !host.ends_with(&format!(".{domain}")))) {
+                return None;
+            }
+            if f[3] == "TRUE" && url.scheme() != "https" {
+                return None;
+            }
+            let exp = f[4].parse::<u64>().ok()?;
+            if exp != 0 && exp <= now() {
+                return None;
+            }
+            let suffix = url.path().strip_prefix(f[2])?;
+            if !suffix.is_empty() && !f[2].ends_with('/') && !suffix.starts_with('/') {
+                return None;
+            }
+            Some(format!("{}={}", f[5], f[6]))
         })
         .collect();
     (!pairs.is_empty()).then(|| pairs.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn removes_only_its_own_partials() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = |url: &str| Job {
+            id: 1,
+            url: url.into(),
+            kind: Kind::File,
+            name: "setup.exe".into(),
+            dir: dir.path().into(),
+            path: None,
+            category: "Programs".into(),
+            size: 0,
+            done: 0,
+            status: Status::Paused,
+            error: None,
+            quality: None,
+            audio: None,
+            site: String::new(),
+            description: String::new(),
+            referer: None,
+            cookies: None,
+            added: 0,
+            finished: None,
+            resumable: true,
+            files: None,
+            source: None,
+        };
+        let sidecar = |name: &str, origin: &str| {
+            anydl::meta::Meta {
+                url: format!("{origin}?sig=x"),
+                origin: Some(origin.into()),
+                sha256: None,
+                total: 4,
+                etag: Some("\"v\"".into()),
+                last_modified: None,
+                segs: vec![],
+            }
+            .save(&dir.path().join(format!("{name}.anydl")))
+            .unwrap();
+            std::fs::write(dir.path().join(format!("{name}.anydl-part")), b"data").unwrap();
+        };
+        // Same name, other link: another download's data. "(1)": this job's.
+        sidecar("setup.exe", "https://other.example/setup.exe");
+        sidecar("setup (1).exe", "https://example.org/setup.exe");
+        let mine = owned_partials(&job("https://example.org/setup.exe"));
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].0, dir.path().join("setup (1).exe.anydl-part"));
+        assert!(owned_partials(&job("https://nobody.example/setup.exe")).is_empty());
+    }
+
+    #[test]
+    fn respects_cookie_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.txt");
+        std::fs::write(
+            &path,
+            concat!(
+                "#HttpOnly_example.org\tFALSE\t/account\tTRUE\t0\tsession\tx\n",
+                ".example.org\tTRUE\t/\tFALSE\t0\tlanguage\ten\n",
+                ".example.org\tTRUE\t/\tFALSE\t1\tstale\ty\n"
+            ),
+        )
+        .unwrap();
+        let header = |url| cookie_header_for(&path, url);
+        assert_eq!(header("https://example.org/account/file").unwrap(), "session=x; language=en");
+        for url in ["http://example.org/account", "https://sub.example.org/account", "https://example.org/accounts"] {
+            assert_eq!(header(url).unwrap(), "language=en");
+        }
+        assert!(header("https://otherexample.org/account").is_none());
+    }
 }

@@ -1,10 +1,12 @@
 //! The link from the browser extension, and the clipboard watcher.
 //!
-//! The extension posts to http://127.0.0.1:47321. Only requests from a
-//! browser extension (Origin chrome-extension:// or moz-extension://) or from
-//! local programs (no Origin) are accepted, so web pages can't add downloads.
-
+//! Paired extension messages use AES-GCM in both directions. A receipt means
+//! the encrypted request has been synced to the recoverable inbox.
 use crate::jobs::Manager;
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -12,6 +14,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
+use std::{fs, io::Write, path::Path};
 use tauri::{AppHandle, Emitter, Manager as _};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -55,6 +58,7 @@ fn slash() -> String {
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Incoming {
+    sent: u64,
     url: String,
     page_url: Option<String>,
     referer: Option<String>,
@@ -81,40 +85,229 @@ pub struct LinkEvent {
     pub sniffed: Vec<String>,
 }
 
-fn write_cookies(dir: &std::path::Path, token: u64, cookies: &[BrowserCookie]) -> Option<PathBuf> {
-    if cookies.is_empty() {
-        return None;
-    }
-    let dir = dir.join("cookies");
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut s = String::from("# Netscape HTTP Cookie File\n# Written by anydl from your browser\n\n");
-    for c in cookies {
-        let domain = if c.host_only { c.domain.trim_start_matches('.').to_string() } else if c.domain.starts_with('.') { c.domain.clone() } else { format!(".{}", c.domain) };
-        let prefix = if c.http_only { "#HttpOnly_" } else { "" };
-        s.push_str(&format!(
-            "{prefix}{domain}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            if c.host_only { "FALSE" } else { "TRUE" },
-            c.path,
-            if c.secure { "TRUE" } else { "FALSE" },
-            c.expiration_date.map(|e| e as u64).unwrap_or(0),
-            c.name,
-            c.value.replace(['\n', '\t'], "")
-        ));
-    }
-    let p = dir.join(format!("{token}.txt"));
-    std::fs::write(&p, s).ok()?;
-    Some(p)
+pub fn atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
-/// Remove cookie files from links that were never downloaded (> 7 days old).
-pub fn clean_old_cookies(dir: &std::path::Path) {
-    let Ok(rd) = std::fs::read_dir(dir.join("cookies")) else { return };
-    for e in rd.flatten() {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > Duration::from_secs(7 * 86400));
-        if old {
-            let _ = std::fs::remove_file(e.path());
+// Windows binds the stored pairing secret to the current user profile.
+#[cfg(windows)]
+fn protect(bytes: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into()?, pbData: bytes.as_ptr().cast_mut() };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    // Both APIs borrow input for the call and return a LocalAlloc buffer.
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        } else {
+            CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let result = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        Ok(result)
+    }
+}
+
+#[cfg(not(windows))]
+fn protect(bytes: &[u8], _: bool) -> anyhow::Result<Vec<u8>> {
+    Ok(bytes.to_vec())
+}
+
+fn key(dir: &Path) -> anyhow::Result<[u8; 32]> {
+    let path = dir.join("extension.key");
+    if !path.try_exists()? {
+        let mut key = [0; 32];
+        SystemRandom::new().fill(&mut key).map_err(|_| anyhow::anyhow!("random generation failed"))?;
+        let mut f = tempfile::NamedTempFile::new_in(dir)?;
+        f.write_all(&protect(&key, true)?)?;
+        f.as_file().sync_all()?;
+        if let Err(e) = f.persist_noclobber(&path) {
+            if !path.try_exists()? {
+                return Err(e.into());
+            }
         }
     }
+    protect(&fs::read(path)?, false)?.try_into().map_err(|_| anyhow::anyhow!("invalid extension key"))
+}
+
+pub fn pairing_code(dir: &Path) -> anyhow::Result<String> {
+    Ok(key(dir)?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn cipher(dir: &Path) -> anyhow::Result<aead::LessSafeKey> {
+    Ok(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key(dir)?).map_err(|_| anyhow::anyhow!("invalid key"))?))
+}
+
+fn seal(dir: &Path, purpose: &str, data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut iv = [0; 12];
+    SystemRandom::new().fill(&mut iv).map_err(|_| anyhow::anyhow!("random generation failed"))?;
+    let mut body = data.to_vec();
+    cipher(dir)?
+        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(iv), aead::Aad::from(purpose.as_bytes()), &mut body)
+        .map_err(|_| anyhow::anyhow!("encryption failed"))?;
+    Ok([iv.as_slice(), &body].concat())
+}
+
+fn open(dir: &Path, purpose: &str, wire: &[u8]) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(wire.len() >= 28);
+    let mut body = wire[12..].to_vec();
+    let plain = cipher(dir)?
+        .open_in_place(
+            aead::Nonce::try_assume_unique_for_key(&wire[..12]).unwrap(),
+            aead::Aad::from(purpose.as_bytes()),
+            &mut body,
+        )
+        .map_err(|_| anyhow::anyhow!("invalid message"))?;
+    Ok(plain.to_vec())
+}
+
+fn cookie_text(cookies: &[BrowserCookie]) -> String {
+    let mut s = String::from("# Netscape HTTP Cookie File\n\n");
+    for c in cookies {
+        if [&c.name, &c.value, &c.path, &c.domain].iter().any(|v| v.chars().any(char::is_control))
+            || c.domain.starts_with('#')
+            || c.name.contains([';', '='])
+            || c.value.contains(';')
+        {
+            continue;
+        }
+        let domain = c.domain.trim_start_matches('.');
+        let prefix = if c.http_only { "#HttpOnly_" } else { "" };
+        let (dot, subs) = if c.host_only { ("", "FALSE") } else { (".", "TRUE") };
+        let secure = if c.secure { "TRUE" } else { "FALSE" };
+        let exp = c.expiration_date.unwrap_or(0.0) as u64;
+        if exp != 0 && exp <= crate::jobs::now() {
+            continue;
+        }
+        s.push_str(&format!("{prefix}{dot}{domain}\t{subs}\t{}\t{secure}\t{exp}\t{}\t{}\n", c.path, c.name, c.value));
+    }
+    s
+}
+
+pub fn cookie_session(dir: &Path, path: Option<&PathBuf>) -> anyhow::Result<Option<tempfile::TempPath>> {
+    let Some(path) = path else { return Ok(None) };
+    anyhow::ensure!(path.parent() == Some(dir.join("cookies").as_path()), "invalid cookie location");
+    let bytes = open(dir, "cookies", &fs::read(path)?)?;
+    let mut tmp = tempfile::Builder::new().prefix("session-").suffix(".txt").tempfile_in(dir.join("cookies"))?;
+    tmp.write_all(&bytes)?;
+    Ok(Some(tmp.into_temp_path()))
+}
+
+pub fn clean_old_cookies(dir: &Path) {
+    let folder = dir.join("cookies");
+    let Ok(rd) = fs::read_dir(folder) else { return };
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_some_and(|s| s == "txt") {
+            // Migrate queued legacy cookie files. Discard interrupted temporary sessions.
+            if path.file_stem().and_then(|x| x.to_str()).and_then(|x| x.parse::<u64>().ok()).is_some() {
+                if let Ok(bytes) = fs::read(&path) {
+                    if open(dir, "cookies", &bytes).is_ok() {
+                        continue;
+                    }
+                    if let Ok(encrypted) = seal(dir, "cookies", &bytes) {
+                        let _ = atomic(&path, &encrypted);
+                    }
+                }
+            } else if e.file_name().to_string_lossy().starts_with("session-") {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn inbox(dir: &Path) -> PathBuf {
+    dir.join("inbox")
+}
+
+fn accept(dir: &Path, wire: &[u8]) -> anyhow::Result<String> {
+    let plain = open(dir, "add", &wire)?;
+    let inc: Incoming = serde_json::from_slice(&plain)?;
+    anyhow::ensure!(crate::jobs::now().abs_diff(inc.sent) <= 60);
+    let url = url::Url::parse(&inc.url)?;
+    anyhow::ensure!(matches!(url.scheme(), "http" | "https" | "magnet"));
+    let token = u64::from_be_bytes(wire[..8].try_into()?) >> 12;
+    let folder = inbox(dir);
+    fs::create_dir_all(&folder)?;
+    let _lock = externals().lock().unwrap();
+    let path = folder.join(format!("{token}.msg"));
+    if !path.try_exists()? {
+        anyhow::ensure!(!folder.join(format!("{token}.seen")).exists());
+        anyhow::ensure!(
+            fs::read_dir(&folder)?
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "msg"))
+                .take(128)
+                .count()
+                < 128
+        );
+        if !inc.cookies.is_empty() {
+            fs::create_dir_all(dir.join("cookies"))?;
+            let data = seal(dir, "cookies", cookie_text(&inc.cookies).as_bytes())?;
+            atomic(&dir.join("cookies").join(format!("{token}.bin")), &data)?;
+        }
+        atomic(&path, wire)?;
+    } else {
+        anyhow::ensure!(fs::read(path)? == wire);
+    }
+    Ok(serde_json::to_string(&seal(dir, "receipt", &wire[..12])?)?)
+}
+
+pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
+    let mut map = externals().lock().unwrap();
+    let mut links = vec![];
+    let folder = inbox(dir);
+    if !folder.try_exists()? {
+        return Ok(vec![]);
+    }
+    for e in fs::read_dir(folder)?.flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "seen") {
+            if e.metadata()?.modified()?.elapsed().is_ok_and(|age| age.as_secs() > 125) {
+                let _ = fs::remove_file(p);
+            }
+            continue;
+        }
+        if !p.extension().is_some_and(|x| x == "msg") {
+            continue;
+        }
+        let Some(token) = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok()) else { continue };
+        let inc: Incoming = serde_json::from_slice(&open(dir, "add", &fs::read(p)?)?)?;
+        let cookies = (!inc.cookies.is_empty()).then(|| dir.join("cookies").join(format!("{token}.bin")));
+        let referer = inc.referer.or_else(|| inc.page_url.clone());
+        map.insert(token, External { referer, cookies });
+        links.push((
+            inc.sent,
+            LinkEvent {
+                token: Some(token),
+                url: inc.url,
+                page_url: inc.page_url,
+                title: inc.title,
+                filename: inc.filename,
+                kind: inc.kind.unwrap_or_else(|| "link".into()),
+                sniffed: inc.sniffed.into_iter().take(20).collect(),
+            },
+        ));
+    }
+    links.sort_by_key(|v| v.0);
+    Ok(links.into_iter().map(|v| v.1).collect())
+}
+
+pub fn dismiss(dir: &Path, token: u64) -> anyhow::Result<()> {
+    let mut map = externals().lock().unwrap();
+    let folder = inbox(dir);
+    atomic(&folder.join(format!("{token}.seen")), b"")?;
+    fs::remove_file(folder.join(format!("{token}.msg")))?;
+    map.remove(&token);
+    Ok(())
 }
 
 pub fn show_main(app: &AppHandle) {
@@ -130,10 +323,13 @@ pub async fn serve(app: AppHandle, mgr: Arc<Manager>) {
         Ok(l) => l,
         Err(_) => return, // another copy is running; it owns the port
     };
+    let slots = Arc::new(tokio::sync::Semaphore::new(16));
     loop {
         let Ok((sock, _)) = listener.accept().await else { continue };
+        let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
         let (app, mgr) = (app.clone(), mgr.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = tokio::time::timeout(Duration::from_secs(15), handle(sock, app, mgr)).await;
         });
     }
@@ -172,7 +368,7 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
         }
     }
     let allowed = match &origin {
-        None => true,
+        None => true, // Still requires authenticated ciphertext for /add.
         Some(o) => o.starts_with("chrome-extension://") || o.starts_with("moz-extension://") || o.starts_with("extension://"),
     };
     let cors = origin
@@ -187,13 +383,15 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
         )
     };
     if !allowed {
-        sock.write_all(reply("403 Forbidden", r#"{"error":"only the anydl browser extension may add downloads"}"#.into()).as_bytes()).await?;
+        sock.write_all(
+            reply("403 Forbidden", r#"{"error":"only the anydl browser extension may add downloads"}"#.into()).as_bytes(),
+        )
+        .await?;
         return Ok(());
     }
     let resp = match (method, path) {
         ("OPTIONS", _) => reply("204 No Content", String::new()),
-        ("GET", "/ping") => reply("200 OK", format!(r#"{{"app":"anydl","version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
-        ("POST", "/add") => {
+        ("POST", "/add" | "/ping") => {
             if len > 4 << 20 {
                 return Ok(());
             }
@@ -204,36 +402,30 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
                 }
                 buf.extend_from_slice(&tmp[..n]);
             }
-            match serde_json::from_slice::<Incoming>(&buf[head_end..(head_end + len).min(buf.len())]) {
-                Ok(inc) if inc.url.starts_with("http") || inc.url.to_ascii_lowercase().starts_with("magnet:?") => {
-                    let token = crate::jobs::now() * 1000 + (rand_small() % 1000);
-                    let cookies = write_cookies(&mgr.data_dir, token, &inc.cookies);
-                    let referer = inc.referer.clone().or(inc.page_url.clone());
-                    externals().lock().unwrap().insert(token, External { referer, cookies });
-                    let ev = LinkEvent {
-                        token: Some(token),
-                        url: inc.url,
-                        page_url: inc.page_url,
-                        title: inc.title,
-                        filename: inc.filename,
-                        kind: inc.kind.unwrap_or_else(|| "link".into()),
-                        sniffed: inc.sniffed.into_iter().take(20).collect(),
-                    };
-                    show_main(&app);
-                    let _ = app.emit("external-link", ev);
-                    reply("200 OK", r#"{"ok":true}"#.into())
+            if buf.len() != head_end + len {
+                return Ok(());
+            }
+            let wire = &buf[head_end..];
+            if path == "/ping" {
+                match open(&mgr.data_dir, "ping", wire).and_then(|_| seal(&mgr.data_dir, "receipt", &wire[..12])) {
+                    Ok(receipt) => reply("200 OK", serde_json::to_string(&receipt).unwrap()),
+                    Err(_) => reply("403 Forbidden", "{}".into()),
                 }
-                _ => reply("400 Bad Request", r#"{"error":"bad request"}"#.into()),
+            } else {
+                match accept(&mgr.data_dir, wire) {
+                    Ok(receipt) => {
+                        show_main(&app);
+                        let _ = app.emit("inbox-changed", ());
+                        reply("200 OK", receipt)
+                    }
+                    Err(_) => reply("403 Forbidden", "{}".into()),
+                }
             }
         }
         _ => reply("404 Not Found", r#"{"error":"not found"}"#.into()),
     };
     sock.write_all(resp.as_bytes()).await?;
     Ok(())
-}
-
-fn rand_small() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0)
 }
 
 /// Watch the clipboard: a copied file or video link pops up a toast.
@@ -276,4 +468,39 @@ pub fn watch_clipboard(app: AppHandle, mgr: Arc<Manager>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn authenticated_inbox_survives_restart_and_rejects_replay() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let body = serde_json::json!({"url":"https://example.org/data","sent":crate::jobs::now(),
+          "cookies":[{"domain":"example.org","name":"sid","value":"super-secret","secure":true,"hostOnly":true}]});
+        let wire = seal(dir, "add", body.to_string().as_bytes()).unwrap();
+        let mut fake = wire.clone();
+        fake[15] ^= 1;
+        assert!(accept(dir, &fake).is_err());
+        assert!(accept(dir, &body.to_string().into_bytes()).is_err());
+        let reply: Vec<u8> = serde_json::from_str(&accept(dir, &wire).unwrap()).unwrap();
+        assert_eq!(open(dir, "receipt", &reply).unwrap(), wire[..12]);
+        accept(dir, &wire).unwrap();
+        let links = pending(dir).unwrap();
+        assert_eq!(links.len(), 1);
+        let token = links[0].token.unwrap();
+        externals().lock().unwrap().remove(&token);
+        assert_eq!(pending(dir).unwrap().len(), 1);
+        let path = externals().lock().unwrap()[&token].cookies.clone().unwrap();
+        assert!(!String::from_utf8_lossy(&fs::read(&path).unwrap()).contains("super-secret"));
+        let session = cookie_session(dir, Some(&path)).unwrap().unwrap();
+        let plain = session.to_path_buf();
+        assert!(fs::read_to_string(&plain).unwrap().contains("super-secret"));
+        drop(session);
+        assert!(!plain.exists());
+        dismiss(dir, token).unwrap();
+        assert!(accept(dir, &wire).is_err());
+        assert!(pending(dir).unwrap().is_empty());
+    }
 }

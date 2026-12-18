@@ -129,3 +129,11 @@ select.inp{padding:0 4px}
 .ctx a:hover{background:var(--sel)}
 .ctx hr{border:0;border-top:1px solid var(--line);margin:4px 2px}
 @media (max-width:900px){.side{display:none}.hide-sm{display:none}}
+
+/* Preserve the compact toolbar on small displays and high DPI settings. */
+:root.dark{--muted:#b4bbc7;--ok:#54c77c;--err:#ff8282;--warn:#f8b54a}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dlg{max-width:calc(100vw - 20px)}
+#pairCode{margin-top:8px;padding:7px;user-select:text;font-family:Consolas,monospace}
+@media(max-width:960px){.tools{overflow-x:auto;overflow-y:hidden}.tools>*{flex-shrink:0}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition:none!important}}

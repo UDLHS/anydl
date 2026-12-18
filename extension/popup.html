@@ -21,7 +21,13 @@
 <main>
   <label><input type="checkbox" id="showButton"><span>Download button on videos<small>Shows on the corner of a video when you hover or play it.</small></span></label>
   <label><input type="checkbox" id="takeOver"><span>Take over browser downloads<small>Files and magnet links you click in the browser go to anydl instead (only while anydl is running).</small></span></label>
-  <div class="hint" id="hint">The anydl app isn't running. Start it to download; the browser handles downloads until then.</div>
+  <label><input type="checkbox" id="shareCookies"><span>Use browser login cookies<small>Share cookies for the page and link with your paired app. Enable only when needed.</small></span></label>
+  <details><summary>Pair with desktop app</summary>
+    <p>Copy the private code from Help → Browser extension in anydl.</p>
+    <input type="password" autocomplete="off" id="code" placeholder="Pairing code" maxlength="64">
+    <button id="connect">Pair</button>
+  </details>
+  <div class="hint" id="hint">Start anydl and check your pairing code. Chrome handles downloads while disconnected.</div>
 </main>
 <script src="popup.js"></script>
 </body>

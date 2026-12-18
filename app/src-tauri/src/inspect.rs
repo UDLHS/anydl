@@ -126,9 +126,9 @@ fn file_info(info: anydl::probe::ProbeInfo, url: &str) -> LinkInfo {
         url: info.origin.to_string(),
         title: info.filename.clone(),
         category: category_for(&info.filename).into(),
+        resumable: info.ranges && info.validator().is_some(),
         filename: info.filename,
         size: info.total,
-        resumable: info.ranges,
         site: site_of(url),
         ..Default::default()
     }
@@ -221,7 +221,7 @@ pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Opt
             if let Ok(c) = engine::make_client(CHROME_UA, None) {
                 if let Ok(found) = scan::scan(&c, url).await {
                     if let Some(f) = found.iter().find(|f| name_from_url(&f.url) == want) {
-                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_with(&c, &f.url, &headers).await {
+                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_with(&c, &f.url, &headers_for(&f.url,referer,cookies)).await {
                             return file_info(info, url);
                         }
                     }

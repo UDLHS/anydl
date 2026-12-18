@@ -22,11 +22,29 @@ chrome.tabs.onRemoved.addListener(id => sniffed.delete(id));
 chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) sniffed.delete(id); });
 
 /* ---- talking to the app ---- */
+const protectedStorage = chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
+async function exchange(route, payload) {
+  await protectedStorage;
+  const { pairing } = await chrome.storage.local.get('pairing');
+  if (!/^[a-f0-9]{64}$/.test(pairing || '')) throw new Error('Pair anydl first');
+  const bytes = Uint8Array.from(pairing.match(/../g), s=>parseInt(s,16));
+  const key = await crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const enc = new TextEncoder();
+  const body = enc.encode(JSON.stringify({...payload, sent:Math.floor(Date.now()/1000)}));
+  const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(route)},key,body);
+  const wire = new Uint8Array(12+ciphertext.byteLength);
+  wire.set(iv); wire.set(new Uint8Array(ciphertext),12);
+  const response = await fetch(APP+'/'+route,{method:'POST',body:wire,redirect:'error',
+    credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(!response.ok || Number(response.headers.get('content-length'))>512) throw new Error('Request refused');
+  const reply = Uint8Array.from(await response.json());
+  const proof = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:reply.slice(0,12),
+    additionalData:enc.encode('receipt')},key,reply.slice(12)));
+  if(proof.length!==12 || !proof.every((v,i)=>v===iv[i])) throw new Error('Invalid receipt');
+}
 async function appRunning() {
-  try {
-    const r = await fetch(APP + '/ping', { signal: AbortSignal.timeout(1500) });
-    return r.ok;
-  } catch { return false; }
+  try { await exchange('ping',{}); return true; } catch { return false; }
 }
 
 async function cookiesFor(...urls) {
@@ -47,14 +65,10 @@ async function send({ url, pageUrl, referer, title, filename, kind, tabId }) {
   const body = {
     url, pageUrl, referer: referer || pageUrl, title, filename, kind,
     sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
-    cookies: await cookiesFor(url, pageUrl),
+    cookies: (await chrome.storage.local.get("shareCookies")).shareCookies ? await cookiesFor(url, pageUrl) : [],
   };
   try {
-    const r = await fetch(APP + '/add', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
-    });
-    if (!r.ok) return { error: 'anydl refused the link (' + r.status + ')' };
+    await exchange('add',body);
     flash('✓', '#2e9e4f');
     return { ok: true };
   } catch {
@@ -111,14 +125,19 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 /* ---- take over browser downloads ---- */
-const handedOver = new Set();
 chrome.downloads.onCreated.addListener(async item => {
   const s = await settings();
   const url = item.finalUrl || item.url;
-  if (!s.takeOver || !/^https?:/.test(url) || handedOver.has(url)) return;
-  if (!(await appRunning())) return; // anydl not running: let the browser download it
-  try { await chrome.downloads.cancel(item.id); await chrome.downloads.erase({ id: item.id }); } catch { return; }
-  handedOver.add(url); setTimeout(() => handedOver.delete(url), 10000);
+  if (!s.takeOver || !/^https?:/.test(url) || item.state!=='in_progress' || item.paused) return;
+  if (!(await appRunning())) return;
+  const [current] = await chrome.downloads.search({id:item.id});
+  if (!current || current.state!=='in_progress' || current.paused) return;
   const filename = (item.filename || '').split(/[\\/]/).pop() || undefined;
-  send({ url, pageUrl: item.referrer, referer: item.referrer, filename, kind: 'download' });
+  // Leave Chrome running until the desktop has durably stored the request.
+  const result = await send({ url, pageUrl: item.referrer, referer: item.referrer, filename, kind: 'download' });
+  if (!result.ok) return;
+  try {
+    const [latest] = await chrome.downloads.search({id:item.id});
+    if(latest?.state==='in_progress' && !latest.paused) await chrome.downloads.cancel(item.id);
+  } catch { /* keep the browser copy and history intact */ }
 });

@@ -30,7 +30,9 @@ pub fn state(m: &Manager) -> State {
 }
 
 fn save(m: &Manager, s: &State) {
-    let _ = std::fs::write(file(m), serde_json::to_vec_pretty(s).unwrap_or_default());
+    if let Err(e)=crate::bridge::atomic(&file(m),&serde_json::to_vec_pretty(s).expect("serializable update state")) {
+        eprintln!("Could not save update state: {e}");
+    }
 }
 
 /// One update at a time.
