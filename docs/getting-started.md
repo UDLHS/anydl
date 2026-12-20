@@ -8,7 +8,7 @@ You need 64-bit Windows 10 or 11. anydl installs for your Windows account only a
 2. Check the file. The installer isn't code-signed yet, so compare its SHA-256 with the one on the release page:
 
    ```powershell
-   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.4_x64-setup.exe"
+   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.5_x64-setup.exe"
    ```
 
 3. Run it. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.

@@ -1,6 +1,6 @@
 [package]
 name = "anydl"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Fast segmented downloader (phase 1 engine)"
 

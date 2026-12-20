@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-20)
+
+- **Open folder** now selects the downloaded file when its name or folder has a space in it.
+
 ## 0.1.4 (2026-12-20)
 
 The first release after 0.1.1. Versions 0.1.2 and 0.1.3 were test builds and were not published.
