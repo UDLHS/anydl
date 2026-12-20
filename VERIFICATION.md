@@ -73,6 +73,10 @@ An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed lin
 
 0.1.4 adds the Download File Info step for browser downloads and the YouTube quality list. It passes 60 engine tests, 17 app tests and 38 Node tests (handover, progress window, YouTube list and crash recovery).
 
+### Retry after a 407 answer (0.1.6)
+
+New tests use local servers that answer the first partial request with 407. They check that anydl retries once with the same cookies and browser name, that a real proxy login request is reported and not retried, and that a Moodle file is left to Chrome when the site sends a login page. 62 engine tests, 18 app tests and 38 Node tests pass. Not checked: a signed-in download from a real Moodle site.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 (2026-12-20)
+
+- **Files that failed with "407", such as Moodle course files, are tried again.** Some sites refuse anydl's first small test request but allow a normal download. anydl now makes one normal request with the same login before it gives up.
+- **If your Moodle login has expired, Chrome keeps the download.** anydl checks the course file first, and doesn't take it if the site sends a login page or a file of another size.
+- A 407 message no longer tells you to log in. It says whether a network proxy needs a login or the site refused the file.
+
 ## 0.1.5 (2026-12-20)
 
 - **Open folder** now selects the downloaded file when its name or folder has a space in it.
