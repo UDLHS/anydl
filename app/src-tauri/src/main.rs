@@ -321,9 +321,8 @@ fn open_folder(m: M, id: u64) {
     let Some(j) = m.get(id) else { return };
     match j.path.filter(|p| p.exists()) {
         Some(p) if p.is_file() => {
-            let mut arg = std::ffi::OsString::from("/select,");
-            arg.push(p.as_os_str());
-            explorer(&[&arg]);
+            // Keep /select, outside the quotes Windows adds to paths with spaces.
+            explorer(&[std::ffi::OsStr::new("/select,"), p.as_os_str()]);
         }
         Some(p) => explorer(&[p.as_os_str()]),
         None => {
