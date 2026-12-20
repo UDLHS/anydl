@@ -67,6 +67,8 @@ struct Incoming {
     user_agent: Option<String>,
     title: Option<String>,
     filename: Option<String>,
+    /// What the browser already knows about a download it hands over.
+    size: Option<u64>,
     /// "video" (corner button), "link" (right-click menu), "download" (taken over).
     kind: Option<String>,
     #[serde(default)]
@@ -84,6 +86,7 @@ pub struct LinkEvent {
     pub page_url: Option<String>,
     pub title: Option<String>,
     pub filename: Option<String>,
+    pub size: Option<u64>,
     pub kind: String,
     pub sniffed: Vec<String>,
 }
@@ -318,6 +321,7 @@ pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
                 page_url: inc.page_url,
                 title: inc.title,
                 filename: inc.filename,
+                size: inc.size,
                 kind: inc.kind.unwrap_or_else(|| "link".into()),
                 sniffed: inc.sniffed.into_iter().take(20).collect(),
             },
@@ -487,6 +491,7 @@ pub fn watch_clipboard(app: AppHandle, mgr: Arc<Manager>) {
                         page_url: None,
                         title: None,
                         filename: None,
+                        size: None,
                         kind: "clipboard".into(),
                         sniffed: vec![],
                     },

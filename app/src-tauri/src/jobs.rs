@@ -672,21 +672,21 @@ impl Manager {
         let pb = ProgressBar::hidden();
         match job.kind {
             Kind::File => {
-                live.set_stage("Receiving data");
+                live.set_stage("Connecting");
                 let headers = Self::headers(job);
                 // Browser identity first, then our own: use whichever gets the file.
                 let mut got = None;
                 let mut last_err = None;
                 for (ua, creds) in identities(job.user_agent.as_deref(), &creds) {
                     let client = engine::make_client(&ua, None)?;
-                    match probe::probe_auth(&client, &job.url, &headers, &creds, &ua).await {
-                        Ok(info) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
+                    match probe::open(&client, &job.url, &headers, &creds, &ua).await {
+                        Ok((info, _)) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
                             last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
                             ));
                         }
-                        Ok(info) => {
-                            got = Some((ua, creds, client, info));
+                        Ok((info, opened)) => {
+                            got = Some((ua, creds, client, info, opened));
                             break;
                         }
                         Err(e) => {
@@ -694,12 +694,13 @@ impl Manager {
                         }
                     }
                 }
-                let Some((ua, creds, client, info)) = got else {
+                let Some((ua, creds, client, info, opened)) = got else {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));
                 };
+                live.set_stage("Receiving data");
                 self.update(job.id, |j| j.resumable = info.ranges && info.validator().is_some());
                 let opts = engine::Options { headers, credentials: creds, user_agent: ua, ..opts };
-                let out = engine::download(&client, &info, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
+                let out = engine::download_opened(&client, &info, opened, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
                 Ok(out.path)
             }
             Kind::Torrent => {

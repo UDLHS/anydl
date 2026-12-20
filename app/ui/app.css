@@ -109,6 +109,9 @@ select.inp{padding:0 4px}
 .tabs span.on{background:var(--panel);border-color:var(--line)}
 .big{height:18px;border-radius:3px;background:var(--line);overflow:hidden;border:1px solid var(--line)}
 .big i{display:block;height:100%;background:repeating-linear-gradient(45deg,var(--accent) 0 10px,#3b8ff0 10px 20px);transition:width .3s}
+.big i.moving{animation:slide 1s linear infinite;background-size:200% 100%;opacity:.55}
+@keyframes slide{to{background-position:28.28px 0}}
+@media (prefers-reduced-motion:reduce){.big i.moving{animation:none}}
 .segs{height:16px;border:1px solid var(--line);border-radius:3px;position:relative;background:var(--panel-2);overflow:hidden}
 .segs i{position:absolute;top:0;bottom:0;background:var(--ok)}
 .segs b{position:absolute;top:0;bottom:0;width:2px;background:var(--accent-2)}

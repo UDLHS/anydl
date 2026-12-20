@@ -23,7 +23,7 @@ chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) sniffed.delete(i
 
 /* ---- talking to the app ---- */
 const protectedStorage = chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-async function exchange(route, payload) {
+async function exchange(route, payload, ms = 5000) {
   await protectedStorage;
   const { pairing } = await chrome.storage.local.get('pairing');
   if (!/^[a-f0-9]{64}$/.test(pairing || '')) throw new Error('Pair anydl first');
@@ -36,15 +36,15 @@ async function exchange(route, payload) {
   const wire = new Uint8Array(12+ciphertext.byteLength);
   wire.set(iv); wire.set(new Uint8Array(ciphertext),12);
   const response = await fetch(APP+'/'+route,{method:'POST',body:wire,redirect:'error',
-    credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(5000)});
+    credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(ms)});
   if(!response.ok || Number(response.headers.get('content-length'))>512) throw new Error('Request refused');
   const reply = Uint8Array.from(await response.json());
   const proof = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:reply.slice(0,12),
     additionalData:enc.encode('receipt')},key,reply.slice(12)));
   if(proof.length!==12 || !proof.every((v,i)=>v===iv[i])) throw new Error('Invalid receipt');
 }
-async function appRunning() {
-  try { await exchange('ping',{}); return true; } catch { return false; }
+async function appRunning(ms) {
+  try { await exchange('ping',{},ms); return true; } catch { return false; }
 }
 
 async function cookiesFor(...urls) {
@@ -61,9 +61,9 @@ async function cookiesFor(...urls) {
 }
 
 /** Send a link to anydl. Returns {ok} or {error}. */
-async function send({ url, pageUrl, referer, title, filename, kind, tabId }) {
+async function send({ url, pageUrl, referer, title, filename, size, kind, tabId }) {
   const body = {
-    url, pageUrl, referer: referer || pageUrl, title, filename, kind,
+    url, pageUrl, referer: referer || pageUrl, title, filename, size, kind,
     // Some sites end a session that shows up under another browser name.
     userAgent: navigator.userAgent,
     sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
@@ -128,19 +128,25 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 /* ---- take over browser downloads ---- */
-chrome.downloads.onCreated.addListener(async item => {
+// Chrome waits here before it picks a name or shows "Save As", so a download
+// that anydl takes never opens Chrome's own window.
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  takeOver(item).catch(() => {}).finally(() => { try { suggest(); } catch { /* already cancelled */ } });
+  return true;
+});
+async function takeOver(item) {
   const s = await settings();
   const url = item.finalUrl || item.url;
-  if (!s.takeOver || !/^https?:/.test(url) || item.state!=='in_progress' || item.paused) return;
-  if (!(await appRunning())) return;
-  const [current] = await chrome.downloads.search({id:item.id});
-  if (!current || current.state!=='in_progress' || current.paused) return;
+  if (!s.takeOver || !/^https?:/.test(url) || item.state !== 'in_progress' || item.paused) return;
+  // anydl answers at once when it runs; Windows needs seconds to say it doesn't.
+  if (!(await appRunning(800))) return;
   const filename = (item.filename || '').split(/[\\/]/).pop() || undefined;
+  const size = [item.fileSize, item.totalBytes].find(n => n > 0);
   // Leave Chrome running until the desktop has durably stored the request.
-  const result = await send({ url, pageUrl: item.referrer, referer: item.referrer, filename, kind: 'download' });
+  const result = await send({ url, pageUrl: item.referrer, referer: item.referrer, filename, size, kind: 'download' });
   if (!result.ok) return;
   try {
-    const [latest] = await chrome.downloads.search({id:item.id});
-    if(latest?.state==='in_progress' && !latest.paused) await chrome.downloads.cancel(item.id);
+    const [latest] = await chrome.downloads.search({ id: item.id });
+    if (latest?.state === 'in_progress' && !latest.paused) await chrome.downloads.cancel(item.id);
   } catch { /* keep the browser copy and history intact */ }
-});
+}

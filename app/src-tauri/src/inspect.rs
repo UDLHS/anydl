@@ -170,6 +170,26 @@ fn err(url: &str, e: impl std::fmt::Display) -> LinkInfo {
     LinkInfo { kind: "error".into(), url: url.into(), error: Some(e.to_string()), ..Default::default() }
 }
 
+/// A download the browser had already started: it told us the name and size,
+/// so there is nothing to look up. None for links that need a closer look
+/// (torrents, video playlists, web pages).
+pub fn from_browser(url: &str, filename: &str, size: Option<u64>) -> Option<LinkInfo> {
+    let name = anydl::probe::sanitize_filename(filename);
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if filename.is_empty() || matches!(ext.as_str(), "torrent" | "m3u8" | "mpd" | "htm" | "html") {
+        return None;
+    }
+    Some(LinkInfo {
+        kind: "file".into(),
+        url: url.into(),
+        category: category_for(&name).into(),
+        filename: name,
+        size,
+        site: site_of(url),
+        ..Default::default()
+    })
+}
+
 /// `without_tools`: the user chose to go on without installing the missing ones.
 pub async fn inspect(
     m: &Manager,

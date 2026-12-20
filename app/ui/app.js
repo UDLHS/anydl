@@ -143,32 +143,41 @@ function renderProg(){
   if(progId===null) return;
   const j = byId(progId); if(!j){ hide('#dProg'); return; }
   const p = j.size ? Math.min(100, j.done/j.size*100) : 0;
-  $('#pTitle').textContent = `${j.status==='done'?'100':p.toFixed(0)}% ${j.name}`;
+  const unsized = j.status==='running' && !j.size;   // the server didn't say how big it is
+  $('#pTitle').textContent = `${unsized ? fmt(j.done)||'0 B' : (j.status==='done'?'100':p.toFixed(0))+'%'} ${j.name}`;
   $('#pUrl').textContent = j.url;
   $('#pStatus').textContent = {running:j.stage||'Receiving data…',done:'Complete',paused:'Paused',error:'Error: '+(j.error||''),queued:'Waiting for a free slot',later:'In queue (download later)'}[j.status];
-  $('#pSize').textContent = fmt(j.size) || 'unknown';
+  $('#pSize').textContent = fmt(j.size) || (j.status==='running' && !j.done ? 'checking…' : 'the server didn\'t say');
   $('#pDone').textContent = j.status==='done' ? fmt(j.size) : `${fmt(j.done)||'0 B'}${j.size?` (${p.toFixed(2)} %)`:''}`;
   const tor = j.kind==='torrent';
   $('#pRate').textContent = j.status==='running' && j.speed ? `${fmt(j.speed)}/s  ·  ${j.conns} ${tor?'peer':'connection'}${j.conns===1?'':'s'}` : '';
   $('#pSegLabel').textContent = tor ? 'Files and how much of each has arrived' : 'Start positions and download progress by connections';
   $('#pEta').textContent = j.status==='running' && j.speed && j.size ? eta((j.size-j.done)/j.speed) : '';
-  $('#pResume').innerHTML = j.kind==='file' ? (j.resumable?'<span class="done">Yes</span>':'<span class="paused">No (server doesn\'t allow it)</span>') : '<span class="done">Yes</span>';
+  $('#pResume').innerHTML = j.kind==='file' ? (j.resumable?'<span class="done">Yes</span>':['running','queued'].includes(j.status) && !j.done?'checking…':'<span class="paused">No (server doesn\'t allow it)</span>') : '<span class="done">Yes</span>';
   $('#pPath').textContent = j.path || j.dir;
-  $('#pBar').style.width = (j.status==='done'?100:p)+'%';
+  $('#pBar').style.width = (j.status==='done'||unsized?100:p)+'%';
+  $('#pBar').classList.toggle('moving', unsized);
+  $('#pCancel').style.display = j.status==='done' ? 'none' : '';
   $('#pPause').textContent = j.status==='running'||j.status==='queued' ? 'Pause' : 'Resume';
   $('#pPause').style.display = j.status==='done' ? 'none' : '';
   $('#pOpen').style.display = $('#pFolder').style.display = j.status==='done' ? '' : 'none';
   const segs = j.segs || [], total = j.size || 1;
-  $('#pSegs').innerHTML = segs.map(([a,b,pos])=>`<i style="left:${a/total*100}%;width:${(pos-a)/total*100}%"></i><b style="left:${a/total*100}%"></b>`).join('')
+  $('#pSegs').innerHTML = (unsized && !tor ? [] : segs).map(([a,b,pos])=>`<i style="left:${a/total*100}%;width:${(pos-a)/total*100}%"></i><b style="left:${a/total*100}%"></b>`).join('')
     || (j.status==='done' ? '<i style="left:0;width:100%"></i>' : '');
-  $('#pConn').innerHTML = segs.map(([a,b,pos],i)=>`<tr><td>${i+1}</td><td>${fmt(pos-a)||'0 B'}${tor?` of ${fmt(b-a)||'0 B'}`:''}</td><td>${pos>=b?'Finished':j.status==='running'?(tor?'Downloading…':'Receiving data…'):'Idle'}</td></tr>`).join('');
+  $('#pConn').innerHTML = segs.map(([a,b,pos],i)=>`<tr><td>${i+1}</td><td>${fmt(pos-a)||'0 B'}${tor?` of ${fmt(b-a)||'0 B'}`:''}</td><td>${b && pos>=b?'Finished':j.status==='running'?(tor?'Downloading…':'Receiving data…'):'Idle'}</td></tr>`).join('');
   const h = hist[j.id] || [], mx = Math.max(1,...h);
   $('#pGraph').innerHTML = h.length>1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" points="${h.map((v,i)=>`${i*400/79},${44-v/mx*40}`).join(' ')}"/>` : '';
   $('#details').style.display = detailsOpen ? 'block' : 'none';
   $('#pDetails').textContent = detailsOpen ? '<< Hide details' : 'Show details >>';
 }
 $('#pDetails').onclick=()=>{detailsOpen=!detailsOpen; renderProg();};
-$('#pPause').onclick=async()=>{ const j=byId(progId); if(!j) return; await call(['running','queued'].includes(j.status)?'pause':'resume',{ids:[j.id]}); refresh(); };
+const noResume = j => j.kind==='file' && j.status==='running' && !j.resumable && j.done>0;
+$('#pCancel').onclick=async()=>{ const j=byId(progId); if(!j) return;
+  if(j.done>10*1048576 && !confirm(`Cancel "${j.name}"? The ${fmt(j.done)} downloaded so far will be deleted.`)) return;
+  hide('#dProg'); await call('remove',{ids:[j.id], deleteFiles:false}); refresh(); };
+$('#pPause').onclick=async()=>{ const j=byId(progId); if(!j) return;
+  if(noResume(j) && !confirm('This server can\'t continue a paused download: it would start again from the beginning. Pause anyway?')) return;
+  await call(['running','queued'].includes(j.status)?'pause':'resume',{ids:[j.id]}); refresh(); };
 $('#pOpen').onclick=()=>call('open_file',{id:progId});
 $('#pFolder').onclick=()=>call('open_folder',{id:progId});
 
@@ -192,7 +201,9 @@ async function openInfo(url, ext, withoutTools=false){
   $('#infoBtns').replaceChildren(...infoButtons); $('#infoBtns').style.display='none';
   show('#dInfo');
   const myDialog = pending;
-  let info = await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools }).catch(e=>({kind:'error', error:String(e)}));
+  // Chrome had already started this download: its name and size are known.
+  const known = ext?.kind==='download' && ext.filename ? await call('browser_file', { url, filename: ext.filename, size: ext.size ?? null }).catch(()=>null) : null;
+  let info = known ? { ...known, fromBrowser: true } : await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools }).catch(e=>({kind:'error', error:String(e)}));
   if(pending!==myDialog) return;   // dialog was closed or reused
   pending.info = info;
   drawInfo();
@@ -311,7 +322,7 @@ function drawInfo(){
     extra = (info.kind==='files' ? `<div class="row"><label>Files</label><label class="check"><input type="checkbox" id="allItems"> All</label><span class="muted">pick the ones you want</span></div>` : '') +
       `<div class="picklist" id="items">${info.files.slice(0,300).map((f,i)=>`<label><input type="checkbox" ${info.kind==='images'||info.files.length<=3?'checked':''} data-i="${i}"><span>${esc(f.name)}</span><small>${esc(f.category)}</small></label>`).join('')}</div>`;
   } else {
-    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)} · ${info.resumable?'resume supported':'no resume (server doesn\'t allow it)'}</div></div></div>`;
+    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)}${info.fromBrowser?'':' · '+(info.resumable?'resume supported':'no resume (server doesn\'t allow it)')}</div></div></div>`;
   }
   const single = info.kind==='file' || info.kind==='media';
   const sized = single || info.kind==='torrent';
@@ -387,7 +398,7 @@ async function addFromInfo(start){
   const base = { token: pending.token, category: cat, start, description: desc, site: info.site, quality, audio };
   if(info.kind==='file' || info.kind==='media'){
     const [dir, name] = splitPath(path);
-    await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: info.resumable } });
+    await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: !!info.resumable } });
   } else if(info.kind==='playlist'){
     const picked = $$('#items input:checked').map(i=>info.entries[+i.dataset.i]);
     for(const e of picked) await call('add_download', { req: { ...base, url: e.url, kind: 'media', name: e.title.replace(/[<>:"/\\|?*]/g,'_') + (audio?'.'+audio:'.mp4'), dir: path } });
@@ -720,6 +731,7 @@ function mock(cmd, a){
     case 'stop_all': M.jobs.forEach(x=>{ if(['running','queued'].includes(x.status)) x.status='paused'; }); return Promise.resolve();
     case 'start_queue': M.jobs.forEach(x=>{ if(x.status==='later') x.status='queued'; }); return Promise.resolve();
     case 'stop_queue': M.jobs.forEach(x=>{ if(['running','queued'].includes(x.status)) x.status='later'; }); return Promise.resolve();
+    case 'browser_file': return Promise.resolve({kind:'file',url:a.url,title:'',filename:a.filename,size:a.size,category:'Documents',site:new URL(a.url).hostname,qualities:[],entries:[],files:[],torrent_files:[]});
     case 'remove': M.jobs = M.jobs.filter(x=>!a.ids.includes(x.id)); return Promise.resolve();
     case 'remove_done': M.jobs = M.jobs.filter(x=>x.status!=='done'); return Promise.resolve();
     case 'read_clipboard': return Promise.resolve('');

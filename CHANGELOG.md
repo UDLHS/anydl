@@ -16,6 +16,12 @@
 - Corrected the license of the packaged yt-dlp program (GPL-3.0-or-later, not the Unlicense), and added exact source links for everything 0.1.0 and 0.1.1 contained. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - Added the license text of every Rust library, in `licenses/rust.html`.
 
+### Browser downloads
+- **Chrome's "Save As" window no longer opens for downloads anydl takes.** The extension now steps in before Chrome picks a name. When anydl isn't running, Chrome carries on as usual.
+- **They start much sooner.** The name and size come from Chrome, so the download box opens at once instead of asking the server again. When a server can only send the whole file, anydl reads the first answer instead of connecting a second time, which saves seconds on far-away servers.
+- **Cancel download** button in the progress window. It stops the download and deletes the partial file, and asks first above 10 MB. Pausing a download the server can't continue now warns that it would start over.
+- A download of unknown size no longer says "0%" and "Finished" while data is still arriving, and the speed shown is the current one, not the average.
+
 ### Logins just work
 - **Sites you are signed in to in the browser no longer need anything extra.** The extension now passes the login of the download link and its page by default, so course files, for example from Moodle, download straight away. 0.1.1 had this switched off. It is still encrypted, sent only to anydl on your PC and used only for the site it belongs to, and you can turn it off in the popup.
 - Your login is used under your browser's own name, because some sites end a session that seems to change browser. Sites that only give files to registered visitors (they answered "403 Forbidden") work too.

@@ -57,6 +57,10 @@ fn browser_inbox(m: M) -> Result<Vec<bridge::LinkEvent>, String> {
     bridge::pending(&m.data_dir).map_err(|e| e.to_string())
 }
 #[tauri::command]
+fn browser_file(url: String, filename: String, size: Option<u64>) -> Option<inspect::LinkInfo> {
+    inspect::from_browser(&url, &filename, size)
+}
+#[tauri::command]
 fn dismiss_link(m: M, token: u64) -> Result<(), String> {
     m.save().map_err(|e| e.to_string())?;
     bridge::dismiss(&m.data_dir, token).map_err(|e| e.to_string())?;
@@ -420,6 +424,7 @@ fn main() {
                         page_url: None,
                         title: None,
                         filename: None,
+                        size: None,
                         kind: "link".into(),
                         sniffed: vec![],
                     },
@@ -490,6 +495,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             browser_inbox,
+            browser_file,
             dismiss_link,
             pairing_code,
             list_downloads,

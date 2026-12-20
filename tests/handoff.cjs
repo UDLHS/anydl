@@ -29,8 +29,8 @@ async function simulate(mode) {
       }
     }},
     downloads: {
-      onCreated: { addListener(fn) { handle = fn; } },
-      async search() { return [{ state: ++reads === 2 && mode === 'finished' ? 'complete' : 'in_progress' }]; },
+      onDeterminingFilename: { addListener(fn) { handle = fn; } },
+      async search() { return [{ state: ++reads === 1 && mode === 'finished' ? 'complete' : 'in_progress' }]; },
       async cancel(id) { assert.equal(id, 7); events.push('cancel'); }
     }
   };
@@ -44,6 +44,7 @@ async function simulate(mode) {
       const request = JSON.parse(Buffer.from(plain));
       assert.equal(request.url, 'https://example.org/archive.zip');
       assert.equal(request.userAgent, 'TestBrowser/1');
+      assert.deepEqual([request.filename, request.size], ['archive.zip', 42]);
       assert.equal(Buffer.from(body).includes('demo-session'),false);
       if (mode!=='opted-out') {
         assert.equal(request.cookies.length,1);
@@ -61,7 +62,9 @@ async function simulate(mode) {
     return {ok:true,headers:new Headers(),json:async()=>receipt};
   }
   vm.runInNewContext(source,{chrome,navigator:{userAgent:'TestBrowser/1'},crypto,fetch,TextEncoder,AbortSignal,setTimeout(){}});
-  await handle({id:7,state:'in_progress',url:'https://example.org/archive.zip'});
+  // Chrome holds its Save As window until suggest() is called.
+  await new Promise(done => assert.equal(handle({id:7,state:'in_progress',url:'https://example.org/archive.zip',filename:'archive.zip',totalBytes:42,fileSize:-1}, () => { events.push('chrome continues'); done(); }), true));
+  assert.equal(events.pop(), 'chrome continues');
   assert.equal(cookieReads,['opted-out','unpaired'].includes(mode)?0:1);
   return events;
 }

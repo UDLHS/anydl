@@ -60,7 +60,8 @@ An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed lin
 
 ### Media tools, first start and logins (2026-12-20)
 
-- 58 engine tests, 16 app tests and 11 Node tests pass. One app test plays a registration-only site: the server refuses with 403 unless the browser's session cookie and User-Agent arrive, and the file then downloads. New ones cover a download whose checksum doesn't match, zip entries that point outside the folder, finding each tool on its own, not updating the user's own yt-dlp, and turning browser logins off.
+- Chrome 159 in a temporary profile with "Ask where to save each file" on: with the previous extension, Save As opened for a link and for the PDF viewer's download button although anydl had taken the file. With the new one it doesn't, and with anydl closed it still does.
+- 59 engine tests, 16 app tests and 11 Node tests pass. One app test plays a registration-only site: the server refuses with 403 unless the browser's session cookie and User-Agent arrive, and the file then downloads. New ones cover a download whose checksum doesn't match, zip entries that point outside the folder, finding each tool on its own, not updating the user's own yt-dlp, and turning browser logins off.
 - `anydl --install-tools` fetched all four tools from their official pages into an empty folder, with matching checksums.
 - A separate copy of the app (own id and data folder) was driven through its real window: first-start questions, the tools prompt, stopping and continuing the install, and then an MP3 of the openly licensed film Big Buck Bunny from archive.org.
 - The Moodle 407 answer was reproduced on a real server without a login, and the new message is shown.
