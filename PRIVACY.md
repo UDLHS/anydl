@@ -1,0 +1,47 @@
+# Privacy
+
+anydl has no accounts, no ads, no analytics and no telemetry. The developer receives nothing from your copy of anydl and runs no server that it talks to. What anydl knows stays on your PC, except for the connections needed to download what you ask for.
+
+## What anydl stores on your PC
+
+| What | Where | How to remove it |
+|---|---|---|
+| Download list: links, file names, folders, the page a download came from | `%APPDATA%\dev.anydl.desktop\downloads.json` (and a `.bak` copy) | Delete the downloads in anydl |
+| Settings | `%APPDATA%\dev.anydl.desktop\settings.json` | Uninstall and tick "Delete the application data" |
+| Browser pairing key, encrypted by Windows for your account | `%APPDATA%\dev.anydl.desktop` | Same |
+| Browser login cookies for a download sent from the browser, encrypted | `%APPDATA%\dev.anydl.desktop\cookies` | Removed when the download finishes or you delete it |
+| Opened `.torrent` files, and addresses of torrent network nodes | `%APPDATA%\dev.anydl.desktop\torrents` and `torrent` | Same as settings |
+| Media tools, if you installed them | `%LOCALAPPDATA%\dev.anydl.desktop\tools` | Same as settings |
+| Server names and the connection count that worked best | `%LOCALAPPDATA%\anydl\hosts.json` | Delete the file |
+
+## Things you choose
+
+These are off until you turn them on. anydl asks about them when it first starts, and they are all in Options.
+
+- **Clipboard:** anydl reads text you copy to see whether it is a download link. The text isn't saved or sent.
+- **Start with Windows.**
+- **Router port for torrents (UPnP):** asks your router to let other people's torrent apps connect to you on port 47322.
+
+## The browser extension
+
+The extension needs wide permissions because a download can start on any site. It uses them like this:
+
+- It notices media addresses loaded by the page you are on, so it can offer them if the page link itself doesn't work. They are kept in memory for that tab only and go to anydl only when you press a download button.
+- When Chrome starts a download, it passes the link and the page address to anydl. You can turn this off in the popup.
+- **Your browser logins are used for the downloads you send to anydl**, so a site you are signed in to doesn't ask again. The extension reads only the cookies of that download link and its page, only when a download is handed over, and sends them only to anydl on your PC. To stop this, untick "Use my browser logins" in the popup.
+
+The extension talks only to anydl on your own PC (`127.0.0.1`). Messages are encrypted with the pairing key.
+
+anydl sends cookies only to the sites they belong to. yt-dlp and gallery-dl can only read cookies from a plain text file, so anydl writes a temporary one while they run and deletes it afterwards. If your PC crashes in between, the file is deleted the next time anydl starts.
+
+## Who anydl connects to
+
+- **The sites you download from.** They see your IP address, as they do with a browser. For a large file anydl may also ask the site for its list of mirrors and use them.
+- **GitHub,** when you install the media tools, and once a day after that so yt-dlp can check for a newer version of itself. If you don't install yt-dlp, there is no daily check.
+- **Other people, when you use torrents.** Everyone sharing the same torrent, the trackers and the public torrent network (DHT) can see your IP address and which torrent you are downloading. anydl uploads parts of the files while it downloads, and stops when the download is complete.
+
+The window is drawn by Microsoft Edge WebView2, which is part of Windows and follows Microsoft's own privacy settings.
+
+## Questions
+
+Open an issue at https://github.com/UDLHS/anydl/issues. Please don't post cookies, the pairing code or private links there.
