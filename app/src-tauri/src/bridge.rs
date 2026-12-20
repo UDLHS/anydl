@@ -255,7 +255,23 @@ fn inbox(dir: &Path) -> PathBuf {
     dir.join("inbox")
 }
 
-fn accept(dir: &Path, wire: &[u8]) -> anyhow::Result<String> {
+// Chrome may still have a cached Moodle file after its session expires.
+// Decline the handoff before creating a job if we cannot retrieve it too.
+async fn check_course_file(inc: &Incoming) -> anyhow::Result<()> {
+    let ua = inc.user_agent.as_deref().unwrap_or_default();
+    let client = anydl::engine::make_client(ua, None)?;
+    let creds = anydl::auth::Credentials::from_netscape(&cookie_text(&inc.cookies));
+    let headers = crate::inspect::headers_for(inc.referer.as_deref().or(inc.page_url.as_deref()));
+    let info = anydl::probe::probe_auth(&client, &inc.url, &headers, &creds, ua).await?;
+    let mime = info.content_type.as_deref().unwrap_or_default().split(';').next().unwrap_or_default().trim();
+    anyhow::ensure!(!mime.eq_ignore_ascii_case("text/html") && !mime.eq_ignore_ascii_case("application/xhtml+xml"));
+    if let (Some(expected), Some(actual)) = (inc.size, info.total) {
+        anyhow::ensure!(expected == 0 || actual == expected);
+    }
+    Ok(())
+}
+
+async fn accept(dir: &Path, wire: &[u8]) -> anyhow::Result<String> {
     let plain = open(dir, "add", &wire)?;
     let inc: Incoming = serde_json::from_slice(&plain)?;
     anyhow::ensure!(crate::jobs::now().abs_diff(inc.sent) <= 60);
@@ -265,6 +281,10 @@ fn accept(dir: &Path, wire: &[u8]) -> anyhow::Result<String> {
         anyhow::ensure!(inc.version.as_deref() == Some(env!("CARGO_PKG_VERSION")));
         anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none());
         anyhow::ensure!(crate::inspect::from_browser(&inc.url, inc.filename.as_deref().unwrap_or(""), inc.size).is_some());
+        if url.path().contains("/pluginfile.php/") {
+            // Leave time for the receipt within the extension's five-second deadline.
+            tokio::time::timeout(Duration::from_secs(3), check_course_file(&inc)).await??;
+        }
     }
     let token = u64::from_be_bytes(wire[..8].try_into()?) >> 12;
     let folder = inbox(dir);
@@ -501,7 +521,7 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
                     Err(_) => reply("403 Forbidden", "{}".into()),
                 }
             } else {
-                match accept(&mgr.data_dir, wire) {
+                match accept(&mgr.data_dir, wire).await {
                     Ok(receipt) => {
                         show_main(&app);
                         if open(&mgr.data_dir, "add", wire).ok()
@@ -570,8 +590,43 @@ pub fn watch_clipboard(app: AppHandle, mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn authenticated_inbox_survives_restart_and_rejects_replay() {
+
+    #[tokio::test]
+    async fn moodle_handoff_keeps_original_when_session_returns_login_page() {
+        for valid in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path();
+            let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let url = format!("http://{}/pluginfile.php/1/lecture.pdf", server.local_addr().unwrap());
+            let responder = tokio::spawn(async move {
+                for probe in [true, false] {
+                    let (mut s, _) = server.accept().await.unwrap();
+                    let mut buf = [0; 8192];
+                    let n = s.read(&mut buf).await.unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    assert!(req.contains("cookie: session=abc"));
+                    assert_eq!(req.contains("range: bytes=0-0"), probe);
+                    let reply = if probe {
+                        "407 Denied\r\nContent-Length: 0\r\n\r\n"
+                    } else if valid {
+                        "200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 5\r\n\r\n%PDF-"
+                    } else {
+                        "200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html>Login</html>"
+                    };
+                    s.write_all(format!("HTTP/1.1 {reply}").as_bytes()).await.unwrap();
+                }
+            });
+            let body = serde_json::json!({"url":url,"sent":crate::jobs::now(),"userAgent":"Browser/1",
+                "kind":"download","version":env!("CARGO_PKG_VERSION"),"filename":"lecture.pdf","size":5,
+                "cookies":[{"domain":"127.0.0.1","name":"session","value":"abc","hostOnly":true}]});
+            let wire = seal(dir, "add", body.to_string().as_bytes()).unwrap();
+            assert_eq!(accept(dir, &wire).await.is_ok(), valid);
+            responder.await.unwrap();
+            assert_eq!(pending(dir).unwrap().len(), usize::from(valid));
+        }
+    }
+    #[tokio::test]
+    async fn authenticated_inbox_survives_restart_and_rejects_replay() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
         let body = serde_json::json!({"url":"https://example.org/data","sent":crate::jobs::now(),
@@ -579,11 +634,11 @@ mod tests {
         let wire = seal(dir, "add", body.to_string().as_bytes()).unwrap();
         let mut fake = wire.clone();
         fake[15] ^= 1;
-        assert!(accept(dir, &fake).is_err());
-        assert!(accept(dir, &body.to_string().into_bytes()).is_err());
-        let reply: Vec<u8> = serde_json::from_str(&accept(dir, &wire).unwrap()).unwrap();
+        assert!(accept(dir, &fake).await.is_err());
+        assert!(accept(dir, &body.to_string().into_bytes()).await.is_err());
+        let reply: Vec<u8> = serde_json::from_str(&accept(dir, &wire).await.unwrap()).unwrap();
         assert_eq!(open(dir, "receipt", &reply).unwrap(), wire[..12]);
-        accept(dir, &wire).unwrap();
+        accept(dir, &wire).await.unwrap();
         let links = pending(dir).unwrap();
         assert_eq!(links.len(), 1);
         let token = links[0].token.unwrap();
@@ -597,7 +652,7 @@ mod tests {
         drop(session);
         assert!(!plain.exists());
         dismiss(dir, token).unwrap();
-        assert!(accept(dir, &wire).is_err());
+        assert!(accept(dir, &wire).await.is_err());
         assert!(pending(dir).unwrap().is_empty());
     }
 
@@ -632,7 +687,7 @@ mod tests {
         let body = serde_json::json!({"url": url, "sent": crate::jobs::now(), "userAgent": "TestBrowser/1",
           "kind":"download", "version":env!("CARGO_PKG_VERSION"), "filename":"x.csv", "size":FILE.len(),
           "cookies": [{"domain":"127.0.0.1","name":"Token","value":"abc","hostOnly":true,"httpOnly":true}]});
-        accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).unwrap();
+        accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).await.unwrap();
         let token = pending(dir).unwrap()[0].token.unwrap();
         let ext = externals().lock().unwrap()[&token].clone();
         assert!(ext.download);
@@ -657,19 +712,19 @@ mod tests {
         assert_eq!(fs::read(out.path).unwrap(), FILE);
     }
 
-    #[test]
-    fn damaged_inbox_message_does_not_hide_the_others() {
+    #[tokio::test]
+    async fn damaged_inbox_message_does_not_hide_the_others() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
-        let send = |url: &str| {
+        let send = async |url: &str| {
             let body = serde_json::json!({"url": url, "sent": crate::jobs::now()});
-            accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).unwrap();
+            accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).await.unwrap();
         };
-        send("https://example.org/a");
+        send("https://example.org/a").await;
         std::fs::write(inbox(dir).join("5.msg"), b"garbage").unwrap();
         // Valid encryption, invalid content.
         std::fs::write(inbox(dir).join("6.msg"), seal(dir, "add", b"{not json").unwrap()).unwrap();
-        send("https://example.org/b");
+        send("https://example.org/b").await;
         let links = pending(dir).unwrap();
         let mut urls: Vec<&str> = links.iter().map(|l| l.url.as_str()).collect();
         urls.sort();

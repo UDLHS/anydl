@@ -8,6 +8,55 @@ use std::fs;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const N: usize = 2 * 1024 * 1024;
 
+#[tokio::test]
+async fn rejected_range_retries_once_with_the_same_session() {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/pluginfile.php/lecture.pdf",server.local_addr().unwrap());
+    let responder = tokio::spawn(async move {
+        for probe in [true,false] {
+            let (mut s,_) = server.accept().await.unwrap();
+            let mut buf = [0;8192];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(req.contains("cookie: session=test") && req.contains("user-agent: browser/1"));
+            assert_eq!(req.contains("range: bytes=0-0"),probe);
+            let reply = if probe {
+                "407 Denied\r\nContent-Length: 0\r\n\r\n"
+            } else {
+                "200 OK\r\nContent-Length: 5\r\n\r\n%PDF-"
+            };
+            s.write_all(format!("HTTP/1.1 {reply}").as_bytes()).await.unwrap();
+        }
+    });
+    let ua = "Browser/1";
+    let creds = anydl::auth::Credentials::from_netscape("127.0.0.1\tFALSE\t/\tFALSE\t0\tsession\ttest\n");
+    let client = make_client(ua,None).unwrap();
+    let (info,body) = probe::open(&client,&url,&Default::default(),&creds,ua).await.unwrap();
+    responder.await.unwrap();
+    assert!(!info.ranges && info.response.contains("407 · GET → HTTP 200"));
+    assert_eq!(body.unwrap().bytes().await.unwrap().as_ref(),b"%PDF-");
+}
+
+#[tokio::test]
+async fn proxy_challenge_is_not_a_site_login_or_a_retry_loop() {
+    for proxy in [true,false] {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/lecture.pdf",server.local_addr().unwrap());
+        let responder = tokio::spawn(async move {
+            for _ in 0..if proxy {1} else {2} {
+                let (mut s,_) = server.accept().await.unwrap();
+                s.read(&mut [0;4096]).await.unwrap();
+                let challenge = if proxy {"Proxy-Authenticate: Basic\r\n"} else {""};
+                s.write_all(format!("HTTP/1.1 407 Denied\r\n{challenge}Connection: close\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
+            }
+        });
+        let err = probe::probe(&make_client("test",None).unwrap(),&url).await.unwrap_err().to_string();
+        assert!(err.contains("407") && !err.contains("log in"));
+        assert_eq!(err.contains("proxy"),proxy);
+        responder.await.unwrap();
+    }
+}
+
 /// Position-dependent content: a byte written at the wrong offset is detected.
 fn pattern(from: usize, len: usize) -> Vec<u8> {
     (from..from + len).map(|i| ((i * 7 + i / 251) % 251) as u8).collect()

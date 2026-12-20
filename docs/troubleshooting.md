@@ -8,13 +8,20 @@ For messages in the extension's popup, see [Browser extension](browser-extension
 2. Open the extension popup. It must say **Connected**, and **Take over browser downloads** must be ticked.
 3. Some downloads stay in the browser on purpose: those started by sending a form, files the browser marks as dangerous, and `.torrent` files. Right-click the link and choose **Download with anydl** to try it in anydl.
 
-## The site asks for a login (401, 403 or 407)
+## The site asks for a login (401 or 403)
 
 1. Sign in to the site in your browser.
 2. Check that **Use my browser logins** is ticked in the popup.
 3. Start the download again from the page, not from an old link in anydl's list. Logins and links can expire.
 
 Pasting the link into anydl doesn't include your login. Click the download in the browser instead.
+
+## The server answers 407
+
+- **The message mentions a proxy:** your network's proxy needs a login. Check your Windows proxy settings.
+- **The server rejected both requests:** open the page again in Chrome, sign in if it asks, and start the download from there.
+
+For Moodle course files, anydl checks the file before it takes the download. If your login has expired or the site takes more than 3 seconds to answer, Chrome keeps the download.
 
 ## The download is slow
 

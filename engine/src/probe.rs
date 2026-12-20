@@ -122,6 +122,9 @@ pub async fn open(
     let origin = Url::parse(url)?;
     let private = creds.is_private();
     let mut kept = true;
+    // Some file servers reject the one-byte probe with 407 even though a
+    // normal GET works. Retry once, keeping the same client and redirect rules.
+    let mut full_get = false;
     let resp = if private {
         let mut b = Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15));
         if !user_agent.is_empty() {
@@ -135,9 +138,12 @@ pub async fn open(
                 .get(target.clone())
                 .headers(plain_for(headers, &target))
                 .headers(creds.bound_for(&origin, &target, kept))
-                .header("Accept-Encoding", "identity")
-                .header(RANGE, "bytes=0-0");
-            let resp = send(request).await?;
+                .header("Accept-Encoding", "identity");
+            let resp = send(if full_get { request } else { request.header(RANGE, "bytes=0-0") }).await?;
+            if !full_get && retry_without_range(&resp) {
+                full_get = true;
+                continue;
+            }
             if !resp.status().is_redirection() {
                 break resp;
             }
@@ -153,22 +159,36 @@ pub async fn open(
         let request = client
             .get(origin.clone())
             .headers(plain_for(headers, &origin))
-            .header("Accept-Encoding", "identity")
-            .header(RANGE, "bytes=0-0");
-        send(request).await?
+            .header("Accept-Encoding", "identity");
+        let resp = send(request.try_clone().expect("GET without a body").header(RANGE, "bytes=0-0")).await?;
+        if retry_without_range(&resp) {
+            full_get = true;
+            drop(resp);
+            send(request).await?
+        } else {
+            resp
+        }
     };
     let status = resp.status();
     let empty =
         status == StatusCode::RANGE_NOT_SATISFIABLE && resp.headers().get(CONTENT_RANGE).is_some_and(|v| v == "bytes */0");
     if !status.is_success() && !empty {
-        // Moodle answers a partial request without a login with 407.
-        if matches!(status.as_u16(), 401 | 407) {
-            bail!("this site needs you to log in first (the server returned {})", status.as_u16());
+        if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+            if resp.headers().contains_key(reqwest::header::PROXY_AUTHENTICATE) {
+                bail!("HTTP 407: the network proxy requires authentication. Check your proxy settings.");
+            }
+            bail!("HTTP 407: the server rejected both requests. Refresh the file in Chrome and try again.");
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            bail!("this site needs you to log in first (the server returned 401)");
         }
         bail!("server returned {status}");
     }
     let final_url = resp.url().clone();
     let h = resp.headers();
+    if full_get && (status != StatusCode::OK || h.contains_key(CONTENT_RANGE) || !identity(h)) {
+        bail!("The retry after HTTP 407 did not return a complete file.");
+    }
     let header = |name| h.get(name).and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok()).map(str::to_owned);
 
     let content_type = header(CONTENT_TYPE);
@@ -199,7 +219,8 @@ pub async fn open(
     // ETags can contain user identifiers, so don't log their values.
     let length = header(reqwest::header::CONTENT_LENGTH).and_then(|s| s.parse::<u64>().ok());
     let range = header(CONTENT_RANGE).and_then(|s| exact_range(&s));
-    let response = format!("Range: bytes=0-0 → HTTP {} · Content-Length: {} · Content-Range: {} · ETag: {} · Last-Modified: {}",
+    let method = if full_get { "Range: bytes=0-0 → HTTP 407 · GET" } else { "Range: bytes=0-0" };
+    let response = format!("{method} → HTTP {} · Content-Length: {} · Content-Range: {} · ETag: {} · Last-Modified: {}",
         status.as_u16(),
         length.map_or("absent".into(), |n| n.to_string()),
         range.map_or_else(|| if empty { "bytes */0" } else if h.contains_key(CONTENT_RANGE) { "invalid" } else { "absent" }.to_string(),
@@ -208,6 +229,11 @@ pub async fn open(
         if last_modified.is_some() { "present" } else { "absent" });
     let info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept, response };
     Ok((info, whole.then_some(resp)))
+}
+
+fn retry_without_range(resp: &reqwest::Response) -> bool {
+    resp.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        && !resp.headers().contains_key(reqwest::header::PROXY_AUTHENTICATE)
 }
 
 /// `bytes 0-0/12345` -> 12345
