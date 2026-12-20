@@ -65,7 +65,8 @@ async function send({ url, pageUrl, referer, title, filename, kind, tabId }) {
   const body = {
     url, pageUrl, referer: referer || pageUrl, title, filename, kind,
     sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
-    cookies: (await chrome.storage.local.get("shareCookies")).shareCookies ? await cookiesFor(url, pageUrl) : [],
+    // On unless turned off in the popup: signed in here means signed in there.
+    cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, pageUrl),
   };
   try {
     await exchange('add',body);

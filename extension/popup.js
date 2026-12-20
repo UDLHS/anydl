@@ -3,7 +3,7 @@ const keys = ['showButton', 'takeOver','shareCookies'];
 chrome.storage.local.get(keys, s => {
   for (const k of keys) {
     const el = document.getElementById(k);
-    el.checked = k==='shareCookies' ? !!s[k] : s[k] !== false;
+    el.checked = s[k] !== false;
     el.onchange = () => chrome.storage.local.set({ [k]: el.checked });
   }
 });

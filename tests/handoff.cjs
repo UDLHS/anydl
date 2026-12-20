@@ -24,7 +24,7 @@ async function simulate(mode) {
       async setAccessLevel() {},
       async get(query) {
         if (query === 'pairing') return mode === 'unpaired' ? {} : { pairing: 'ab'.repeat(32) };
-        if (query === 'shareCookies') return {shareCookies:mode==='opted-in'};
+        if (query === 'shareCookies') return mode==='opted-out' ? {shareCookies:false} : {};
         return {};
       }
     }},
@@ -44,7 +44,7 @@ async function simulate(mode) {
       const request = JSON.parse(Buffer.from(plain));
       assert.equal(request.url, 'https://example.org/archive.zip');
       assert.equal(Buffer.from(body).includes('demo-session'),false);
-      if (mode==='opted-in') {
+      if (mode!=='opted-out') {
         assert.equal(request.cookies.length,1);
         assert.equal(request.cookies[0].value,'demo-session');
         assert.equal(request.cookies[0].secure,true);
@@ -61,7 +61,7 @@ async function simulate(mode) {
   }
   vm.runInNewContext(source,{chrome,crypto,fetch,TextEncoder,AbortSignal,setTimeout(){}});
   await handle({id:7,state:'in_progress',url:'https://example.org/archive.zip'});
-  assert.equal(cookieReads,mode==='opted-in'?1:0);
+  assert.equal(cookieReads,['opted-out','unpaired'].includes(mode)?0:1);
   return events;
 }
 
@@ -70,4 +70,4 @@ for (const mode of ['rejected','timeout','wrong','tampered','finished']) {
 }
 test('no network before pairing',async()=>assert.deepEqual(await simulate('unpaired'),[]));
 test('cancel only after authenticated receipt',async()=>assert.deepEqual(await simulate('ok'),['ping','add','cancel']));
-test('cookies require opt-in and travel encrypted',async()=>assert.deepEqual(await simulate('opted-in'),['ping','add','cancel']));
+test('logins can be turned off',async()=>assert.deepEqual(await simulate('opted-out'),['ping','add','cancel']));
