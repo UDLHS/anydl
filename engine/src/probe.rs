@@ -132,6 +132,10 @@ pub async fn probe_auth(
     let empty =
         status == StatusCode::RANGE_NOT_SATISFIABLE && resp.headers().get(CONTENT_RANGE).is_some_and(|v| v == "bytes */0");
     if !status.is_success() && !empty {
+        // Moodle answers a partial request without a login with 407.
+        if matches!(status.as_u16(), 401 | 407) {
+            bail!("this site needs you to log in first (the server returned {})", status.as_u16());
+        }
         bail!("server returned {status}");
     }
     let final_url = resp.url().clone();

@@ -116,6 +116,18 @@ select.inp{padding:0 4px}
 .conn td{height:20px;font-size:12px}
 .graph{height:46px;border:1px solid var(--line);border-radius:4px;background:var(--panel-2);width:100%;display:block}
 .check{display:flex;gap:8px;align-items:center;cursor:pointer}
+/* media tools, first start */
+.tool{display:flex;align-items:baseline;gap:8px;padding:8px 0;border-bottom:1px solid var(--line-2)}
+.tool:last-child{border-bottom:0}
+.tool>div{flex:1;min-width:0}
+.tool b{font-weight:600}
+.tool small,.opt small{display:block;color:var(--muted);font-size:12px;line-height:1.45}
+.tool .sz{color:var(--muted);white-space:nowrap}
+.lnk{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline;font:inherit}
+.check.opt{align-items:flex-start}
+.check.opt input{margin-top:3px}
+.note{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:5px;padding:8px 10px}
+.note span{flex:1}
 /* toasts */
 .toasts{position:fixed;right:14px;bottom:34px;display:flex;flex-direction:column;gap:8px;z-index:40}
 .toast{width:340px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;box-shadow:0 10px 30px #0004;padding:10px 12px;display:flex;gap:10px;align-items:center;animation:pop .18s ease-out}

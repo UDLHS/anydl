@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Default)]
 pub struct LinkInfo {
-    /// "file", "media", "playlist", "images", "files", "error"
+    /// "file", "media", "playlist", "images", "files", "error", or "tools"
+    /// (this page needs the programs in `needs` first)
     pub kind: String,
     pub url: String,
     pub title: String,
@@ -30,6 +31,10 @@ pub struct LinkInfo {
     pub torrent_files: Vec<anydl::torrent::TorrentFile>,
     pub source: Option<String>,
     pub error: Option<String>,
+    /// Tools to install before this link can be looked at.
+    pub needs: Vec<&'static str>,
+    /// Tools that might find more on this page.
+    pub offer: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -167,22 +172,36 @@ fn err(url: &str, e: impl std::fmt::Display) -> LinkInfo {
     LinkInfo { kind: "error".into(), url: url.into(), error: Some(e.to_string()), ..Default::default() }
 }
 
-pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Option<&PathBuf>) -> LinkInfo {
+/// `without_tools`: the user chose to go on without installing the missing ones.
+pub async fn inspect(
+    m: &Manager,
+    url: &str,
+    referer: Option<&str>,
+    cookies: Option<&PathBuf>,
+    without_tools: bool,
+) -> LinkInfo {
     let url = url.trim();
     if anydl::torrent::is_torrent(url) {
         return torrent_info(m, url).await;
     }
     let mo = media::MediaOpts { cookies: cookies.cloned(), ..Default::default() };
+    let tools = m.tools();
+    let needs = media::Tools::missing(tools.as_deref(), &anydl::toolkit::VIDEO);
+    let ask = !without_tools && !needs.is_empty();
+    let need_tools = || LinkInfo { kind: "tools".into(), url: url.into(), site: site_of(url), needs: needs.clone(), ..Default::default() };
 
     // Known video sites go straight to the media extractor.
     if resolve::is_media_site(url) {
-        return match &m.tools {
+        if ask {
+            return need_tools();
+        }
+        return match &tools {
             Some(t) => match media::inspect(t, &mo, url).await {
                 Ok(info) => media_info(info),
                 Err(e) if media::is_no_media(&e) => images_or_files(m, &mo, url, referer, cookies).await,
                 Err(e) => err(url, short(&e)),
             },
-            None => err(url, "yt-dlp not found in the tools folder"),
+            None => images_or_files(m, &mo, url, referer, cookies).await,
         };
     }
 
@@ -229,7 +248,8 @@ pub async fn inspect(m: &Manager, url: &str, referer: Option<&str>, cookies: Opt
     }
     match kind {
         resolve::Kind::Direct(info) => file_info(info, url),
-        resolve::Kind::Stream(_) | resolve::Kind::Page(_) => match &m.tools {
+        resolve::Kind::Stream(_) | resolve::Kind::Page(_) if ask => need_tools(),
+        resolve::Kind::Stream(_) | resolve::Kind::Page(_) => match &tools {
             Some(t) => match media::inspect(t, &mo, url).await {
                 // yt-dlp's generic extractor accepts any direct link; an
                 // installer or archive is not a video.
@@ -254,7 +274,9 @@ async fn images_or_files(
     referer: Option<&str>,
     cookies: Option<&PathBuf>,
 ) -> LinkInfo {
-    if let Some(t) = &m.tools {
+    let tools = m.tools();
+    let offer = media::Tools::missing(tools.as_deref(), &anydl::toolkit::GALLERY);
+    if let Some(t) = &tools {
         let imgs = media::gallery_urls(t, mo, url).await;
         if !imgs.is_empty() {
             return LinkInfo {
@@ -290,10 +312,11 @@ async fn images_or_files(
                     FoundFile { category: category_for(&name).into(), name, url: f.url }
                 })
                 .collect(),
+            offer,
             ..Default::default()
         },
-        Ok(_) => err(url, "No video, audio, images or downloadable files found on this page."),
-        Err(e) => err(url, short(&e)),
+        Ok(_) => LinkInfo { offer, ..err(url, "No video, audio, images or downloadable files found on this page.") },
+        Err(e) => LinkInfo { offer, ..err(url, short(&e)) },
     }
 }
 

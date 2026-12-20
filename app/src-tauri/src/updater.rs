@@ -45,10 +45,14 @@ fn lock() -> &'static tokio::sync::Mutex<()> {
 pub async fn update(m: &Manager, app: &AppHandle) -> State {
     let _g = lock().lock().await;
     let mut s = state(m);
-    let Some(tools) = &m.tools else {
-        s.error = Some("yt-dlp not found in the tools folder".into());
+    let Some(tools) = m.tools().filter(|t| t.has("yt-dlp")) else {
+        s.error = Some("yt-dlp isn't installed".into());
         return s;
     };
+    if !tools.can_update_ytdlp() {
+        s.error = Some("this is your own copy of yt-dlp, so anydl doesn't update it".into());
+        return s;
+    }
     s.checked = now();
     match tools.update_ytdlp().await {
         Ok((changed, version)) => {
@@ -82,7 +86,7 @@ pub async fn run(m: Arc<Manager>, app: AppHandle) {
     tokio::time::sleep(Duration::from_secs(60)).await;
     // Know the version even before the first update.
     if state(&m).version.is_empty() {
-        if let Some(v) = match &m.tools {
+        if let Some(v) = match m.tools() {
             Some(t) => t.ytdlp_version().await,
             None => None,
         } {
@@ -92,7 +96,7 @@ pub async fn run(m: Arc<Manager>, app: AppHandle) {
         }
     }
     loop {
-        if now().saturating_sub(state(&m).checked) >= DAY && !m.media_running() {
+        if now().saturating_sub(state(&m).checked) >= DAY && !m.media_running() && m.tools().is_some_and(|t| t.can_update_ytdlp()) {
             update(&m, &app).await;
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;

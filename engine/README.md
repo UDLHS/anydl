@@ -4,7 +4,7 @@ Rust engine shared by the CLI and desktop application.
 
 ## Build
 ```powershell
-cd "D:\My things\downloader\engine"
+cd engine
 cargo build --release
 ```
 The program is `target\release\anydl.exe`.
@@ -29,7 +29,7 @@ Paste any link. anydl tries these in order until something is found:
 3. **Images and galleries** (Instagram photos, X images, TikTok slideshows, Imgur, Pinterest, Reddit, Wikimedia, about 300 sites) → gallery-dl
 4. **Anything else** → anydl reads the page and finds the files it links to (installers, archives, videos, PDFs). It downloads up to 3 straight away; with more (download pages with many versions) it lists them so you can paste the one you want, or use `--all`.
 
-Needs the `tools` folder (yt-dlp, gallery-dl, Deno, ffmpeg) at `D:\My things\downloader\tools`. It's found automatically.
+Needs the `tools` folder (yt-dlp, gallery-dl, Deno, FFmpeg): run `anydl --install-tools`, or put them in `tools` at the top of the repository. It's found automatically.
 ```powershell
 anydl "https://www.youtube.com/watch?v=..."          # best quality, video + audio merged
 anydl -q 720 <link>                                  # at most 720p (also 1080, 1440, 2160, 4k)

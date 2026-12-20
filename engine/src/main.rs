@@ -111,6 +111,35 @@ struct Cli {
     /// Site grabber: file types to collect, e.g. pdf,zip,mp3
     #[arg(long, default_value = "pdf,zip,7z,rar,exe,msi,mp3,mp4,epub,docx,pptx")]
     types: String,
+
+    /// Torrents: ask the router to open a port (UPnP), so more peers can connect
+    #[arg(long)]
+    upnp: bool,
+
+    /// Install the programs video sites and galleries need (yt-dlp, FFmpeg,
+    /// Deno, gallery-dl) from their own release pages, then exit
+    #[arg(long)]
+    install_tools: bool,
+}
+
+async fn install_tools() -> Result<()> {
+    use anydl::toolkit;
+    let dir = toolkit::managed_dir().context("no folder to install into: set ANYDL_TOOLS")?;
+    let all: Vec<&str> = toolkit::TOOLS.iter().map(|t| t.id).collect();
+    let found = media::Tools::find();
+    for t in &toolkit::TOOLS {
+        if !media::Tools::missing(found.as_ref(), &all).contains(&t.id) {
+            println!("{}: already installed", t.name);
+            continue;
+        }
+        println!("{} {}  license: {} ({})\n  from {}", t.name, t.version, t.license, t.license_url, t.url);
+        let pb = ProgressBar::new(t.size);
+        toolkit::install(t, &dir, &toolkit::options(None), &engine::Global::new(64, None), &pb).await?;
+        pb.finish_and_clear();
+        println!("  SHA-256 checked, installed");
+    }
+    println!("Tools folder: {}", dir.display());
+    Ok(())
 }
 
 fn parse_quality(s: &str) -> Result<u32, String> {
@@ -155,6 +184,9 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    if cli.install_tools {
+        return install_tools().await;
+    }
 
     let mut text = cli.links.join("\n");
     if cli.clipboard {
@@ -276,7 +308,7 @@ impl App<'_> {
             .torrents
             .get_or_try_init(|| async {
                 let state = std::env::temp_dir().join("anydl-torrent");
-                let t = torrent::Torrents::new(&state, &self.dir).await?;
+                let t = torrent::Torrents::new(&state, &self.dir, self.cli.upnp).await?;
                 t.set_limit(self.cli.limit.map(|l| l as u64));
                 Ok::<_, anyhow::Error>(t)
             })
@@ -324,7 +356,7 @@ impl App<'_> {
 
     async fn media(&self, link: &str, pb: &ProgressBar) -> Result<()> {
         let Some(tools) = &self.tools else {
-            anyhow::bail!("this is a web page; video/audio download needs yt-dlp in the tools folder");
+            anyhow::bail!("this is a web page; video/audio download needs yt-dlp (run: anydl --install-tools)");
         };
         let ctx = media::Ctx {
             tools,

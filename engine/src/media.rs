@@ -55,48 +55,86 @@ fn says_no_media(stderr: &str) -> bool {
     .any(|m| stderr.contains(m))
 }
 
-/// yt-dlp, gallery-dl, ffmpeg and Deno (needed by yt-dlp for YouTube).
+/// yt-dlp, gallery-dl, ffmpeg and Deno (needed by yt-dlp for YouTube), as
+/// found on this PC. Any of them may be missing: see [`crate::toolkit`].
 pub struct Tools {
+    /// Empty when yt-dlp isn't installed.
     ytdlp: PathBuf,
+    /// yt-dlp sits in one of anydl's own folders, so anydl may update it. A
+    /// copy from PATH belongs to the user (pip, winget...) and is left alone.
+    ytdlp_ours: bool,
     gallery_dl: Option<PathBuf>,
     ffmpeg_dir: Option<PathBuf>,
+    deno: bool,
     path_env: OsString,
 }
 
 impl Tools {
     /// Look in $ANYDL_TOOLS, a `tools` folder next to (or above) the program,
-    /// then PATH.
+    /// the folder anydl installs tools into, then PATH. Each program is
+    /// looked up on its own. None when there is neither yt-dlp nor gallery-dl.
     pub fn find() -> Option<Tools> {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Some(d) = std::env::var_os("ANYDL_TOOLS") {
-            dirs.push(PathBuf::from(d));
+        let mut ours: Vec<PathBuf> = Vec::new();
+        if let Some(d) = std::env::var_os("ANYDL_TOOLS").filter(|d| !d.is_empty()) {
+            ours.push(PathBuf::from(d));
         }
         if let Ok(me) = std::env::current_exe() {
             let mut p = me.parent().map(Path::to_path_buf);
             for _ in 0..5 {
                 let Some(d) = p else { break };
-                dirs.push(d.join("tools"));
+                ours.push(d.join("tools"));
                 p = d.parent().map(Path::to_path_buf);
             }
         }
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        dirs.extend(std::env::split_paths(&path));
+        ours.extend(crate::toolkit::managed_dir());
+        Tools::find_in(&ours, std::env::var_os("PATH").unwrap_or_default())
+    }
 
-        let dir = dirs.iter().find(|d| d.join(exe("yt-dlp")).is_file())?.clone();
-        let ffmpeg_dir = [dir.join("ffmpeg"), dir.clone()]
-            .into_iter()
-            .chain(std::env::split_paths(&path))
+    fn find_in(ours: &[PathBuf], path: OsString) -> Option<Tools> {
+        let on_path: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()).collect();
+        let program = |name: &str| ours.iter().chain(&on_path).map(|d| d.join(exe(name))).find(|p| p.is_file());
+        let ytdlp = program("yt-dlp");
+        let gallery_dl = program("gallery-dl");
+        if ytdlp.is_none() && gallery_dl.is_none() {
+            return None;
+        }
+        let deno = program("deno");
+        let ffmpeg_dir = ours
+            .iter()
+            .flat_map(|d| [d.join("ffmpeg"), d.clone()])
+            .chain(on_path.iter().cloned())
             .find(|d| d.join(exe("ffmpeg")).is_file());
-
-        let mut extra = vec![dir.clone()];
+        let mut extra: Vec<PathBuf> = [&ytdlp, &deno].into_iter().flatten().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
         extra.extend(ffmpeg_dir.clone());
-        extra.extend(std::env::split_paths(&path));
-        let gallery_dl = std::iter::once(dir.clone())
-            .chain(std::env::split_paths(&path))
-            .map(|d| d.join(exe("gallery-dl")))
-            .find(|p| p.is_file());
-        let path_env = std::env::join_paths(extra).unwrap_or(path);
-        Some(Tools { ytdlp: dir.join(exe("yt-dlp")), gallery_dl, ffmpeg_dir, path_env })
+        extra.extend(on_path.iter().cloned());
+        let ytdlp_ours = ytdlp.as_ref().is_some_and(|p| ours.iter().any(|d| p.parent() == Some(d.as_path())));
+        Some(Tools {
+            ytdlp: ytdlp.unwrap_or_default(),
+            ytdlp_ours,
+            gallery_dl,
+            ffmpeg_dir,
+            deno: deno.is_some(),
+            path_env: std::env::join_paths(extra).unwrap_or(path),
+        })
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        match id {
+            "yt-dlp" => !self.ytdlp.as_os_str().is_empty(),
+            "gallery-dl" => self.gallery_dl.is_some(),
+            "ffmpeg" => self.ffmpeg_dir.is_some(),
+            "deno" => self.deno,
+            _ => false,
+        }
+    }
+
+    /// Which of these tools aren't installed.
+    pub fn missing(found: Option<&Tools>, ids: &[&'static str]) -> Vec<&'static str> {
+        ids.iter().copied().filter(|id| !found.is_some_and(|t| t.has(id))).collect()
+    }
+
+    pub fn can_update_ytdlp(&self) -> bool {
+        self.ytdlp_ours
     }
 
     fn command(&self, program: &Path) -> Command {
@@ -122,6 +160,9 @@ impl Tools {
     }
 
     async fn json(&self, mo: &MediaOpts, args: &[&str], url: &str) -> Result<Value> {
+        if !self.has("yt-dlp") {
+            return Err(NoMedia("yt-dlp isn't installed".into()).into());
+        }
         let out = self
             .ytdlp(mo)
             .args(args)
@@ -142,6 +183,9 @@ impl Tools {
 
     /// "2026.12.10", or None if yt-dlp won't run.
     pub async fn ytdlp_version(&self) -> Option<String> {
+        if !self.has("yt-dlp") {
+            return None;
+        }
         let out = tokio::time::timeout(std::time::Duration::from_secs(15),self.command(&self.ytdlp).arg("--version").output()).await.ok()?.ok()?;
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !v.is_empty()).then_some(v)
@@ -855,7 +899,7 @@ async fn ytdlp_download(ctx: &Ctx<'_>, page: &str, fid: &str, part_name: &str, p
 
 #[cfg(all(test, windows))]
 mod update_tests {
-    use super::Tools;
+    use super::{exe, Tools};
 
     /// A stand-in yt-dlp in a throwaway folder (never the real tools): `-U`
     /// replaces it with a broken copy and fails, as an interrupted update would.
@@ -868,8 +912,10 @@ mod update_tests {
         std::fs::write(&fake, script).unwrap();
         let tools = Tools {
             ytdlp: fake.clone(),
+            ytdlp_ours: true,
             gallery_dl: None,
             ffmpeg_dir: None,
+            deno: false,
             path_env: std::env::var_os("PATH").unwrap_or_default(),
         };
         assert_eq!(tools.ytdlp_version().await.as_deref(), Some("2026.01.01"));
@@ -880,5 +926,30 @@ mod update_tests {
         // No backup copies left behind.
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[test]
+    fn each_tool_is_found_on_its_own_and_user_copies_are_not_updated() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, user) = (d.path().join("a"), d.path().join("b"), d.path().join("user"));
+        for p in [&a, &b.join("ffmpeg"), &user] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let ours = [a.clone(), b.clone()];
+        let path = user.clone().into_os_string();
+        assert!(Tools::find_in(&ours, path.clone()).is_none());
+        assert_eq!(Tools::missing(None, &crate::toolkit::VIDEO), crate::toolkit::VIDEO);
+
+        std::fs::write(user.join(exe("yt-dlp")), "").unwrap();
+        std::fs::write(b.join("ffmpeg").join(exe("ffmpeg")), "").unwrap();
+        let t = Tools::find_in(&ours, path.clone()).unwrap();
+        assert_eq!(Tools::missing(Some(&t), &crate::toolkit::VIDEO), ["deno"]);
+        assert!(!t.can_update_ytdlp());
+
+        std::fs::write(a.join(exe("yt-dlp")), "").unwrap();
+        std::fs::write(b.join(exe("deno")), "").unwrap();
+        let t = Tools::find_in(&ours, path).unwrap();
+        assert!(Tools::missing(Some(&t), &crate::toolkit::VIDEO).is_empty());
+        assert!(t.can_update_ytdlp() && !t.has("gallery-dl"));
     }
 }

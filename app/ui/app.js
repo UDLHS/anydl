@@ -116,6 +116,7 @@ function hide(id){
     if(pending?.saving) return;
     const token=pending?.token;
     pending=null;
+    if(toolsView?.body==='#infoBody') toolsView=null;
     if(token!=null) call('dismiss_link',{token}).then(checkInbox).catch(saveError);
     else queueMicrotask(checkInbox);
   }
@@ -173,6 +174,7 @@ $('#pFolder').onclick=()=>call('open_folder',{id:progId});
 
 /* ---------- add link → Download File Info ---------- */
 let pending = null;   // {info, token}
+const infoButtons = [...$('#infoBtns').children];
 function askUrl(prefill){ $('#addUrl').value = prefill||''; show('#dAdd'); $('#addUrl').focus(); $('#addUrl').select(); }
 $('#addOk').onclick=()=>{ const u=$('#addUrl').value.trim(); if(u){ hide('#dAdd'); openInfo(u); } };
 $('#addUrl').onkeydown=e=>{ if(e.key==='Enter') $('#addOk').click(); };
@@ -181,16 +183,16 @@ $('#pasteBox').onkeydown=e=>{ if(e.key==='Enter') $('#pasteGo').click(); };
 
 function links(text){ return [...new Set((text.match(/(https?:\/\/|magnet:\?)[^\s"'<>]+/gi)||[]).map(u=>u.replace(/[),.;!\]}]+$/,'')))]; }
 
-async function openInfo(url, ext){
+async function openInfo(url, ext, withoutTools=false){
   if(pending?.saving) return;
   const list = ext?.token!=null ? [url] : links(url); if(list.length>1){ return addMany(list); }
   url = list[0] || url;
   pending = { url, token: ext?.token ?? null, info: null, ext };
   $('#infoBody').innerHTML = `<div class="loading"><div class="spin"></div>Getting link info…</div><div class="row"><label>URL</label><div class="v muted">${esc(url)}</div></div>`;
-  $('#infoBtns').style.display='none';
+  $('#infoBtns').replaceChildren(...infoButtons); $('#infoBtns').style.display='none';
   show('#dInfo');
   const myDialog = pending;
-  let info = await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [] }).catch(e=>({kind:'error', error:String(e)}));
+  let info = await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools }).catch(e=>({kind:'error', error:String(e)}));
   if(pending!==myDialog) return;   // dialog was closed or reused
   pending.info = info;
   drawInfo();
@@ -201,6 +203,74 @@ async function addMany(list){
   toast(`Added ${list.length} links`, 'Each one is checked and downloaded in the queue.', 'ok');
   refresh();
 }
+
+/* ---------- media tools ---------- */
+const LOGIN_HELP = 'If you are signed in to this site in your browser: click the anydl icon in the browser, check that <b>Use my browser logins</b> is ticked, then start the download from the browser. Links pasted here don\'t carry your login.';
+let toolsView = null;   // where the tool list is drawn: {body, btns, ids, done, skip}
+let toolsBusy = false;
+const toolList = async()=> (await call('tools_status')).tools;
+function toolRows(list){
+  return list.map(t=>`<div class="tool"><div><b>${esc(t.name)}</b> ${t.installed?'':esc(t.version)} <small>${esc(t.purpose)}</small><small>License: ${esc(t.license)} · <button class="lnk" data-tool="${esc(t.id)}" data-lic="1">read it</button> · <button class="lnk" data-tool="${esc(t.id)}">project page</button></small></div><span class="sz">${t.installed?'<span class="done">Installed</span>':fmt(t.size)}</span></div>`).join('');
+}
+async function drawTools(error){
+  const v = toolsView; if(!v) return;
+  const list = (await toolList()).filter(t=>v.ids.includes(t.id)), missing = list.filter(t=>!t.installed);
+  if(toolsView!==v) return;
+  $(v.body).innerHTML = (error ? `<div class="errbox"><b>Couldn't install the tools</b><br>${esc(error)}</div>` : '') +
+    `<div>${esc(v.why)}</div><div>${toolRows(v.all ? list : missing)}</div>` +
+    (missing.length ? '<div class="muted" style="font-size:12px">These are separate programs by other people. anydl downloads them from their official release pages, checks each one, and keeps them in its own folder. You only do this once.</div>' : '') +
+    '<div id="toolsProg"></div>';
+  $$(v.body+' [data-tool]').forEach(b=>b.onclick=()=>call('open_tool_page',{id:b.dataset.tool, license:!!b.dataset.lic}));
+  const size = missing.reduce((s,t)=>s+t.size,0);
+  toolButtons(v, [
+    ...(v.skip ? [['Look for files only', v.skip]] : []),
+    [missing.length?'Cancel':'Close', v.close],
+    ...(missing.length ? [[`${error?'Try again':'Install'} (${fmt(size)})`, ()=>installTools(v, missing.map(t=>t.id)), true]] : []),
+  ]);
+  center($(v.body).closest('.dlg'));
+}
+function toolButtons(v, list){
+  const b = $(v.btns); b.style.display='flex'; b.replaceChildren(...list.map(([label,f,pri])=>{ const x=document.createElement('button'); x.className='btn'+(pri?' pri':''); x.textContent=label; x.onclick=f; return x; }));
+}
+async function installTools(v, ids){
+  toolsBusy = true;
+  toolButtons(v, [['Stop', ()=>call('cancel_tools')]]);
+  $('#toolsProg').innerHTML = '<div class="muted" id="toolsNow">Starting…</div><div class="big" style="margin-top:6px"><i id="toolsBar" style="width:0"></i></div>';
+  let error = null;
+  try { await call('install_tools', { ids }); } catch(e){ error = String(e); }
+  toolsBusy = false;
+  const open = toolsView===v;
+  if(!error){ toast('Media tools installed', 'Ready to use.', 'ok'); if(open) v.done ? v.done() : drawTools(); }
+  else if(open) drawTools(error==='stopped' ? null : error);
+  else if(error!=='stopped') toast('Media tools not installed', error, 'bad');
+}
+on('tools-progress', p=>{
+  if(!$('#toolsNow')) return;
+  const loading = p.stage==='Downloading';
+  $('#toolsNow').textContent = `${p.index} of ${p.count}: ${p.stage||'Starting'} ${p.name}` + (loading && p.done ? ` · ${fmt(p.done)} of ${fmt(p.size)}${p.speed?` · ${fmt(p.speed)}/s`:''}` : '…');
+  $('#toolsBar').style.width = (loading ? Math.min(100, p.done/p.size*100) : 100)+'%';
+});
+// Inside Download File Info: the link waits while the tools are installed.
+function needTools(ids){
+  const again = skip => { const p=pending; if(p){ $('#infoBtns').replaceChildren(...infoButtons); toolsView=null; openInfo(p.url, p.ext, skip); } };
+  toolsView = { body:'#infoBody', btns:'#infoBtns', ids, why:'To download video and audio, anydl needs these tools:', close:()=>hide('#dInfo'), done:()=>again(false), skip:()=>again(true) };
+  if(toolsBusy){ $('#infoBody').innerHTML = '<div class="loading"><div class="spin"></div>The media tools are being installed. Open this link again when they are ready.</div>'; toolButtons(toolsView, [['Close', ()=>hide('#dInfo')]]); return; }
+  drawTools();
+}
+function offerTools(info){ return info.offer?.length ? '<div class="note"><span class="muted">Looking for an image gallery? gallery-dl may find more here.</span><button class="btn" id="offerGo">Get gallery-dl…</button></div>' : ''; }
+function bindOffer(info){ const b=$('#offerGo'); if(b) b.onclick=()=>{ needTools(info.offer); toolsView.why='To download image galleries, anydl needs this tool:'; delete toolsView.skip; }; }
+async function openTools(){
+  if(toolsBusy) return toolsView?.body==='#toolsBody' ? show('#dTools') : toast('Media tools', 'They are being installed right now.');
+  toolsView = { body:'#toolsBody', btns:'#toolsBtns', ids:['yt-dlp','ffmpeg','deno','gallery-dl'], all:true, why:'Video sites and image galleries need these. Files and torrents work without them.', close:()=>hide('#dTools') };
+  await drawTools(); show('#dTools');
+}
+async function toolsSummary(){
+  const list = await toolList().catch(()=>[]), miss = list.filter(t=>!t.installed);
+  $('#oTools').textContent = miss.length ? `Not installed: ${miss.map(t=>t.name).join(', ')}` : 'All installed';
+}
+on('tools-changed', toolsSummary);
+$('#oToolsOpen').onclick = openTools;
+
 function qualityChips(info){
   const pick = settings.default_quality || 0;
   const qs = info.qualities.slice(0,7);
@@ -211,11 +281,12 @@ function qualityChips(info){
 }
 function drawInfo(){
   const info = pending.info, ext = pending.ext;
+  if(info.kind==='tools') return needTools(info.needs);
   const btns = $('#infoBtns'); btns.style.display='flex';
   $('#startDl').disabled = $('#later').disabled = false; $('#later').style.display='';
   if(info.kind==='error'){
-    $('#infoBody').innerHTML = `<div class="errbox"><b>Can't download this link</b><br>${esc(info.error)}</div><div class="row"><label>URL</label><div class="v muted">${esc(info.url)}</div></div>`;
-    $('#startDl').disabled = true; $('#later').style.display='none'; return;
+    $('#infoBody').innerHTML = `<div class="errbox"><b>Can't download this link</b><br>${esc(info.error)}${/log in|login|logged in|\b403\b/i.test(info.error) ? '<br><br>'+LOGIN_HELP : ''}</div>${offerTools(info)}<div class="row"><label>URL</label><div class="v muted">${esc(info.url)}</div></div>`;
+    $('#startDl').disabled = true; $('#later').style.display='none'; bindOffer(info); return;
   }
   const cat = info.category || 'General';
   const catSel = `<select class="inp" id="infoCat">${['General',...CATS].map(c=>`<option ${c===cat?'selected':''}>${c}</option>`).join('')}</select>`;
@@ -250,7 +321,8 @@ function drawInfo(){
     <div class="row"><label>${single?'Save As':'Save to'}</label><input class="inp" id="infoPath" spellcheck="false"><button class="btn" id="infoBrowse">…</button></div>
     <div class="row"><label>Description</label><input class="inp" id="infoDesc" placeholder="optional"></div>
     ${sized?`<div class="row"><label>Size</label><div class="v" id="infoSize">${fmt(info.size)||'unknown'}</div></div>`:''}
-    ${extra}`;
+    ${extra}${offerTools(info)}`;
+  bindOffer(info);
   $$('#qual .chip').forEach(c=>c.onclick=()=>{ $$('#qual .chip').forEach(x=>x.classList.remove('on')); c.classList.add('on'); onQuality(); });
   $('#infoCat').onchange = updatePath;
   $('#infoBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=>null); if(d){ pending.dirOverride=d; updatePath(); } };
@@ -478,7 +550,7 @@ async function act(a){
       const code=await call('pairing_code');
       return message('Browser extension', `Load the <b>extension</b> folder using Load unpacked in Chrome or Edge. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
     }
-    case 'about': return call('app_version').catch(()=>'').then(v=>message('About anydl', `<b>anydl</b> ${esc(String(v))} — a fast download manager for any link.<br>Multi-connection engine, video and audio from 1,800+ sites (yt-dlp), images (gallery-dl), FFmpeg merging.<br>${esc($('#sTools').textContent)}`));
+    case 'about': return call('app_version').catch(()=>'').then(v=>message('About anydl', `<b>anydl</b> ${esc(String(v))} — a free, open-source download manager.<br>Video, audio and galleries use yt-dlp, FFmpeg, Deno and gallery-dl, separate programs you can install in Options → Media tools.<br>License texts are in the <b>licenses</b> folder where anydl is installed.`));
   }
   refresh();
 }
@@ -515,7 +587,8 @@ function openOptions(){
   const s = settings;
   $('#oDir').value = s.download_dir; $('#oCat').checked = s.category_folders; $('#oPar').value = s.max_parallel; $('#oConns').value = s.max_conns;
   $('#oLimit').value = s.speed_limit_kb; $('#oQual').value = s.default_quality || 0; $('#oClip').checked = s.clipboard_watch; $('#oTray').checked = s.close_to_tray; $('#oDark').checked = s.dark; $('#oBoot').checked = s.start_with_windows !== false;
-  showMagnet(); showYtdlp();
+  $('#oUpnp').checked = !!s.upnp;
+  showMagnet(); showYtdlp(); toolsSummary();
   show('#dOpts');
 }
 // yt-dlp keeps itself current: daily, and when a site breaks.
@@ -547,7 +620,7 @@ $('#oMagnetSet').onclick = ()=>{ call('open_default_apps'); toast('Windows Setti
 $('#oBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=>null); if(d) $('#oDir').value = d; };
 $('#oSave').onclick = async()=>{
   settings = { ...settings, download_dir: $('#oDir').value, category_folders: $('#oCat').checked, max_parallel: +$('#oPar').value, max_conns: +$('#oConns').value,
-    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked };
+    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked, upnp: $('#oUpnp').checked };
   try {await call('save_settings', { s: settings })} catch(e){settings=await call('get_settings');return saveError(e)} applyTheme(); hide('#dOpts');
 };
 
@@ -587,13 +660,25 @@ on('job-finished', ev=>{ refresh();
   else toast('Download failed', ev.name, 'bad', [['Details', ()=>openProg(ev.id)]]);
 });
 
+/* ---------- first start ---------- */
+// Asked once. People updating from 0.1.1 see what they already had.
+async function firstStart(){
+  $('#wClip').checked = settings.clipboard_watch; $('#wBoot').checked = settings.start_with_windows; $('#wUpnp').checked = settings.upnp;
+  show('#dSetup');
+  $('#wOk').onclick = async()=>{
+    const next = { ...settings, clipboard_watch:$('#wClip').checked, start_with_windows:$('#wBoot').checked, upnp:$('#wUpnp').checked, setup_done:true };
+    try { await call('save_settings',{s:next}); settings = next; applyTheme(); hide('#dSetup'); } catch(e){ saveError(e); }
+  };
+  // Closed without saving: asked again next time, and everything stays as it was.
+  while($('#dSetup').classList.contains('show')) await new Promise(r=>setTimeout(r,150));
+}
+
 /* ---------- start ---------- */
 (async()=>{
   settings = await call('get_settings'); applyTheme(); heads();
-  const t = await call('tools_status').catch(()=>null);
-  if(t) $('#sTools').innerHTML = t.ytdlp ? '' : '<span class="err">yt-dlp missing: video sites won\'t work</span>';
   await refresh(); setInterval(refresh, 500);
   await startupWarnings();
+  if(!settings.setup_done) await firstStart();
   // Started by clicking a magnet link or opening a .torrent file.
   const first = await call('startup_link').catch(()=>null);
   if(first) openInfo(first);
@@ -602,7 +687,7 @@ on('job-finished', ev=>{ refresh();
 
 /* ---------- fake backend for checking the UI in a browser ---------- */
 function mock(cmd, a){
-  const M = window.__mock ||= (()=>{ const t=Date.now()/1000|0; return { id: 10, settings: {download_dir:'C:\\Users\\you\\Downloads',category_folders:true,max_parallel:3,max_conns:32,speed_limit_kb:0,clipboard_watch:true,close_to_tray:true,dark:false,default_quality:1080},
+  const M = window.__mock ||= (()=>{ const t=Date.now()/1000|0; return { id: 10, settings: {download_dir:'C:\\Users\\you\\Downloads',category_folders:true,max_parallel:3,max_conns:32,speed_limit_kb:0,clipboard_watch:true,close_to_tray:true,dark:false,default_quality:1080,setup_done:false},
     jobs: [
       {id:1,url:'https://dl.google.com/go/go1.23.4.windows-amd64.zip',kind:'file',name:'go1.23.4.windows-amd64.zip',dir:'C:\\Users\\you\\Downloads\\Compressed',category:'Compressed',size:75917312,done:30000000,status:'running',site:'dl.google.com',added:t-60,resumable:true},
       {id:2,url:'https://www.youtube.com/watch?v=aqz-KE-bpKQ',kind:'media',name:'Big Buck Bunny 60fps 4K.mp4',dir:'C:\\Users\\you\\Downloads\\Video',path:'C:\\Users\\you\\Downloads\\Video\\Big Buck Bunny 60fps 4K.mp4',category:'Video',size:100588134,done:100588134,status:'done',site:'Youtube',added:t-3600,finished:t-3000},
@@ -620,13 +705,14 @@ function mock(cmd, a){
       return Promise.resolve(structuredClone(M.jobs));
     case 'get_settings': return Promise.resolve({...M.settings});
     case 'save_settings': M.settings = a.s; return Promise.resolve();
-    case 'tools_status': return Promise.resolve({ytdlp:true});
+    case 'tools_status': return Promise.resolve({tools:[['yt-dlp','yt-dlp','finds the video and audio on a page','GPL-3.0-or-later (packaged program)',23676803],['ffmpeg','FFmpeg','joins video with sound and makes MP3s','LGPL-3.0-or-later',82792900],['deno','Deno','runs the scripts YouTube needs','MIT',44360302],['gallery-dl','gallery-dl','finds the pictures in image galleries','GPL-2.0',23444015]].map(([id,name,purpose,license,size])=>({id,name,version:'1.0',purpose,license,size,installed:(window.__have||[]).includes(id)}))});
+    case 'install_tools': return new Promise((ok,no)=>setTimeout(()=>{ if(window.__failInstall) return no('no internet'); window.__have=[...(window.__have||[]),...a.ids]; ok(); },800));
     case 'dir_for': return Promise.resolve(M.settings.download_dir + (a.category&&a.category!=='General'?'\\'+a.category:''));
-    case 'inspect_link': return new Promise(r=>setTimeout(()=>r(/youtu/.test(a.url) ? {kind:'media',url:a.url,title:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film',filename:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film.mp4',category:'Video',site:'Youtube',thumbnail:null,duration:634,qualities:[{height:2160,size:640e6},{height:1440,size:330e6},{height:1080,size:190e6},{height:720,size:100e6},{height:480,size:52e6}],audio_size:30e6,entries:[],files:[],resumable:true}
+    case 'inspect_link': return new Promise(r=>setTimeout(()=>r(/youtu/.test(a.url) && !a.withoutTools && !(window.__have||[]).includes('ffmpeg') ? {kind:'tools',url:a.url,needs:['yt-dlp','ffmpeg','deno']} : /moodle/.test(a.url) ? {kind:'error',url:a.url,error:'this site needs you to log in first (the server returned 407)'} : /youtu/.test(a.url) ? {kind:'media',url:a.url,title:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film',filename:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film.mp4',category:'Video',site:'Youtube',thumbnail:null,duration:634,qualities:[{height:2160,size:640e6},{height:1440,size:330e6},{height:1080,size:190e6},{height:720,size:100e6},{height:480,size:52e6}],audio_size:30e6,entries:[],files:[],resumable:true}
       : /list=/.test(a.url) ? {kind:'playlist',url:a.url,title:'Team Fortress 2 [2010 Version]',site:'YoutubeTab',qualities:[],entries:[...Array(6)].map((_,i)=>({title:'Let\'s Play Team Fortress 2 - part '+(i+1),url:'https://youtu.be/x'+i,duration:600+i*37})),files:[],category:'Video'}
       : /^magnet:|\.torrent$/i.test(a.url) ? {kind:'torrent',url:a.url,title:'Big Buck Bunny',filename:'Big Buck Bunny',size:276446227,resumable:true,category:'Video',site:'BitTorrent',qualities:[],entries:[],files:[],source:'C:\\anydl\\torrents\\dd82.torrent',
           torrent_files:[{index:0,path:'Big Buck Bunny.en.srt',size:140},{index:1,path:'Big Buck Bunny.mp4',size:276134947},{index:2,path:'poster.jpg',size:310380}]}
-      : /example/.test(a.url) ? {kind:'error',url:a.url,error:'No video, audio, images or downloadable files found on this page.'}
+      : /example/.test(a.url) ? {kind:'error',url:a.url,offer:['gallery-dl'],error:'No video, audio, images or downloadable files found on this page.'}
       : {kind:'file',url:a.url,title:'',filename:a.url.split('/').pop()||'download.bin',size:46242816,resumable:true,category:/\.exe$/.test(a.url)?'Programs':/\.zip$/.test(a.url)?'Compressed':'General',site:new URL(a.url).hostname,qualities:[],entries:[],files:[]}), 600));
     case 'add_download': { const r=a.req; M.jobs.unshift({id:++M.id,url:r.url,kind:r.kind||'file',name:r.name||r.url.split('/').pop(),dir:r.dir||M.settings.download_dir,category:r.category||'General',size:r.size||50e6,done:0,status:r.start?'queued':'later',site:r.site||'',added:Date.now()/1000|0,resumable:true}); return Promise.resolve(M.id); }
     case 'pause': a.ids.forEach(id=>{const x=j(id); if(x && ['running','queued','later'].includes(x.status)) x.status='paused';}); return Promise.resolve();

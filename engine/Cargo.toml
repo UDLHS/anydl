@@ -20,6 +20,7 @@ percent-encoding = "2"
 arboard = "3"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 sha2 = "0.11.3"
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }

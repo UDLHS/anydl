@@ -61,13 +61,14 @@ pub struct Torrents {
 
 impl Torrents {
     /// `state_dir` keeps the DHT routing table between runs (faster start).
-    pub async fn new(state_dir: &Path, default_out: &Path) -> Result<Self> {
+    /// `upnp` asks the router to open our port, so more peers can connect.
+    pub async fn new(state_dir: &Path, default_out: &Path, upnp: bool) -> Result<Self> {
         std::fs::create_dir_all(state_dir).ok();
         let mk = |port: u16| SessionOptions {
             listen: Some(ListenerOptions {
                 mode: ListenerMode::TcpAndUtp,
                 listen_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
-                enable_upnp_port_forwarding: true,
+                enable_upnp_port_forwarding: upnp,
                 ..Default::default()
             }),
             client_name_and_version: Some(concat!("anydl ", env!("CARGO_PKG_VERSION")).into()),

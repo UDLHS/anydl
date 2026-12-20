@@ -14,4 +14,5 @@ pub mod meta;
 pub mod probe;
 pub mod resolve;
 pub mod scan;
+pub mod toolkit;
 pub mod torrent;

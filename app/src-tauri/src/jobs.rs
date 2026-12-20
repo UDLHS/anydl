@@ -107,6 +107,11 @@ pub struct Settings {
     pub default_quality: u32,
     /// Start in the tray when Windows starts (installed copy only).
     pub start_with_windows: bool,
+    /// Torrents: ask the router to open our port (UPnP).
+    pub upnp: bool,
+    /// The user has answered the first-run questions. On a new installation,
+    /// everything they ask about stays off until then.
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -118,11 +123,13 @@ impl Default for Settings {
             max_parallel: 3,
             max_conns: 32,
             speed_limit_kb: 0,
-            clipboard_watch: true,
+            clipboard_watch: false,
             close_to_tray: true,
             dark: false,
             default_quality: 1080,
-            start_with_windows: true,
+            start_with_windows: false,
+            upnp: false,
+            setup_done: false,
         }
     }
 }
@@ -150,7 +157,7 @@ pub struct Manager {
     pub settings: Mutex<Settings>,
     live: Mutex<HashMap<u64, Arc<engine::Live>>>,
     global: Mutex<engine::Global>,
-    pub tools: Option<media::Tools>,
+    tools: Mutex<Option<Arc<media::Tools>>>,
     pub data_dir: PathBuf,
     app: AppHandle,
     dirty: Mutex<bool>,
@@ -242,7 +249,7 @@ impl Manager {
             global: Mutex::new(global_for(&settings)),
             settings: Mutex::new(settings),
             live: Default::default(),
-            tools: media::Tools::find(),
+            tools: Mutex::new(media::Tools::find().map(Arc::new)),
             data_dir,
             app,
             dirty: Mutex::new(true),
@@ -255,13 +262,28 @@ impl Manager {
         }))
     }
 
+    /// The media tools found on this PC.
+    pub fn tools(&self) -> Option<Arc<media::Tools>> {
+        self.tools.lock().unwrap().clone()
+    }
+
+    /// Look again, after an install. Running jobs keep the ones they started with.
+    pub fn reload_tools(&self) {
+        *self.tools.lock().unwrap() = media::Tools::find().map(Arc::new);
+    }
+
+    /// Connection and speed limits shared by all downloads.
+    pub fn global(&self) -> engine::Global {
+        self.global.lock().unwrap().clone()
+    }
+
     /// The torrent engine, started on first use (it opens a listening port).
     pub async fn torrents(&self) -> Result<&anydl::torrent::Torrents> {
         let t = self
             .torrents
             .get_or_try_init(|| async {
-                let dir = self.settings().download_dir;
-                anydl::torrent::Torrents::new(&self.data_dir.join("torrent"), &dir).await
+                let s = self.settings();
+                anydl::torrent::Torrents::new(&self.data_dir.join("torrent"), &s.download_dir, s.upnp).await
             })
             .await?;
         t.set_limit(self.torrent_limit());
@@ -686,7 +708,9 @@ impl Manager {
                 t.download(&src, &job.dir, job.files.clone(), fresh, live.clone()).await
             }
             Kind::Media | Kind::Images => {
-                let tools = self.tools.as_ref().ok_or_else(|| anyhow::anyhow!("yt-dlp not found in the tools folder"))?;
+                let tools = self.tools();
+                crate::tools::required(tools.as_deref(), job.kind == Kind::Images).map_err(anyhow::Error::msg)?;
+                let tools = tools.as_deref().expect("checked above");
                 let mo = media::MediaOpts {
                     quality: job.quality,
                     audio: job.audio.clone(),

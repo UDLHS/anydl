@@ -68,12 +68,25 @@
 
 <div class="dim" id="dim"></div>
 
+<!-- First start: nothing here is on until the user says so -->
+<div class="dlg" id="dSetup" style="width:500px">
+  <div class="dt"><span>Welcome to anydl</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd">
+    <div>Choose what anydl may do on this PC. You can change these any time in Options.</div>
+    <label class="check opt"><input type="checkbox" id="wClip"><span>Watch the clipboard for links<small>Offers to download when you copy a link. Copied text is read on this PC only and never sent anywhere.</small></span></label>
+    <label class="check opt"><input type="checkbox" id="wBoot"><span>Start with Windows<small>Waits in the tray, so browser downloads can come to anydl.</small></span></label>
+    <label class="check opt"><input type="checkbox" id="wUpnp"><span>Open a port on the router for torrents (UPnP)<small>Lets more people connect to you, which can be faster. Torrents also work without it.</small></span></label>
+    <div class="muted" style="font-size:12px">With torrents, the other people sharing the file can see your IP address, and anydl uploads parts of it while downloading.</div>
+  </div>
+  <div class="btns"><button class="btn pri" id="wOk">Save and continue</button></div>
+</div>
+
 <!-- Add URL -->
 <div class="dlg" id="dAdd" style="width:480px">
   <div class="dt"><span>Enter new address to download</span><span class="sp"></span><button class="x" data-close>✕</button></div>
   <div class="bd">
     <div class="row"><label>Address</label><input class="inp" id="addUrl" spellcheck="false"></div>
-    <div class="row muted" style="font-size:12px"><label></label>Any link works: files, videos, playlists, images, download pages.</div>
+    <div class="row muted" style="font-size:12px"><label></label>Files, videos, playlists, image galleries, torrents and download pages.</div>
   </div>
   <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn pri" id="addOk">OK</button></div>
 </div>
@@ -151,10 +164,19 @@
     <div class="row"><label></label><label class="check"><input type="checkbox" id="oTray"> Closing the window keeps anydl running in the tray</label></div>
     <div class="row"><label></label><label class="check"><input type="checkbox" id="oDark"> Dark theme</label></div>
     <div class="row"><label></label><label class="check"><input type="checkbox" id="oBoot"> Start anydl when Windows starts (in the tray)</label></div>
+    <div class="row"><label></label><label class="check"><input type="checkbox" id="oUpnp"> Open a router port for torrents (UPnP, from the next start)</label></div>
+    <div class="row"><label>Media tools</label><span class="muted" id="oTools" style="flex:1">…</span><button class="btn" id="oToolsOpen">Manage…</button></div>
     <div class="row"><label>yt-dlp</label><span class="muted" id="oYtdlp" style="flex:1">…</span><button class="btn" id="oYtdlpNow">Check now</button></div>
     <div class="row"><label>Torrents</label><span class="muted" id="oMagnet" style="flex:1">Magnet links open with …</span><button class="btn" id="oMagnetSet">Use anydl…</button></div>
   </div>
   <div class="btns"><button class="btn" data-close>Cancel</button><button class="btn pri" id="oSave">OK</button></div>
+</div>
+
+<!-- Media tools -->
+<div class="dlg" id="dTools" style="width:600px">
+  <div class="dt"><span>Media tools</span><span class="sp"></span><button class="x" data-close>✕</button></div>
+  <div class="bd" id="toolsBody"></div>
+  <div class="btns" id="toolsBtns"></div>
 </div>
 
 <!-- Simple message -->

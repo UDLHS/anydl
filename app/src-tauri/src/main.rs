@@ -7,6 +7,7 @@ mod grab;
 mod inspect;
 mod jobs;
 mod persist;
+mod tools;
 mod updater;
 
 use jobs::{Job, Kind, Manager, Settings, Status};
@@ -69,7 +70,23 @@ fn dir_for(m: M, category: String) -> String {
 
 #[tauri::command]
 fn tools_status(m: M) -> serde_json::Value {
-    serde_json::json!({ "ytdlp": m.tools.is_some() })
+    tools::status(&m)
+}
+
+/// Download and install media tools. The window asks the user first.
+#[tauri::command]
+async fn install_tools(app: tauri::AppHandle, m: M<'_>, ids: Vec<String>) -> Result<(), String> {
+    tools::install(&m, &app, ids).await
+}
+
+#[tauri::command]
+fn cancel_tools() {
+    tools::cancel()
+}
+
+#[tauri::command]
+fn open_tool_page(id: String, license: bool) {
+    tools::open_page(&id, license)
 }
 
 /// Look at a link before downloading. `token` carries the browser's cookies
@@ -81,18 +98,20 @@ async fn inspect_link(
     url: String,
     token: Option<u64>,
     fallbacks: Option<Vec<String>>,
+    without_tools: Option<bool>,
 ) -> Result<inspect::LinkInfo, String> {
     let ext = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
     let session = bridge::cookie_session(&m.data_dir, ext.cookies.as_ref()).map_err(|e| e.to_string())?;
     let mut ext = ext;
     ext.cookies = session.as_ref().map(|p| p.to_path_buf());
-    let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
+    let skip = without_tools.unwrap_or(false);
+    let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), skip).await;
     // Failed like an outdated yt-dlp fails: update it and look again.
     if info.kind == "error"
         && info.error.as_deref().is_some_and(|e| e.contains("yt-dlp may be out of date"))
         && updater::update_after_error(&m, &app).await
     {
-        info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref()).await;
+        info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), skip).await;
     }
     if info.kind != "error" {
         return Ok(info);
@@ -101,7 +120,7 @@ async fn inspect_link(
     let mut sniffed = fallbacks.unwrap_or_default();
     sniffed.sort_by_key(|u| if u.contains(".m3u8") || u.contains(".mpd") { 0 } else { 1 });
     for u in sniffed.iter().take(4) {
-        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref()).await;
+        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref(), skip).await;
         if alt.kind != "error" {
             return Ok(alt);
         }
@@ -173,7 +192,7 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
         return Ok(vec![m.add(job, req.start)]);
     }
     // Batch paste: inspect, then add with sensible defaults.
-    let info = inspect::inspect(&m, &req.url, None, None).await;
+    let info = inspect::inspect(&m, &req.url, None, None, false).await;
     let site = Some(info.site.clone()).filter(|s| !s.is_empty());
     let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
     let ids = match info.kind.as_str() {
@@ -200,6 +219,14 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
                 new_job(&m, &AddReq { source: info.source.clone(), ..r }, Kind::Torrent, info.title, info.category),
                 r.start,
             )]
+        }
+        // A video page, most likely: it waits in the list until the tools are there.
+        "tools" => {
+            let name = format!("{} (video page)", r.url.split("//").last().unwrap_or("link"));
+            let id = m.add(new_job(&m, &r, Kind::Media, name, "Video".into()), false);
+            let why = tools::required(m.tools().as_deref(), false).err();
+            m.fail(id, why.as_deref().unwrap_or("Open Options → Media tools, install, then press Resume."));
+            vec![id]
         }
         _ => {
             let mut j = new_job(&m, &r, Kind::File, r.url.rsplit('/').next().unwrap_or("link").to_string(), "General".into());
@@ -321,7 +348,7 @@ fn read_clipboard() -> String {
 async fn ytdlp_status(m: M<'_>) -> Result<updater::State, String> {
     let mut s = updater::state(&m);
     if s.version.is_empty() {
-        if let Some(t) = &m.tools {
+        if let Some(t) = m.tools() {
             s.version = t.ytdlp_version().await.unwrap_or_default();
         }
     }
@@ -471,6 +498,9 @@ fn main() {
             save_settings,
             dir_for,
             tools_status,
+            install_tools,
+            cancel_tools,
+            open_tool_page,
             inspect_link,
             pick_torrent,
             add_download,
