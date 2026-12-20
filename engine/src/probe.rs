@@ -84,6 +84,27 @@ pub async fn probe_auth(
     creds: &Credentials,
     user_agent: &str,
 ) -> Result<ProbeInfo> {
+    Ok(open(client, url, headers, creds, user_agent).await?.0)
+}
+
+/// The answer's head must come in time; its body may take as long as it needs.
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), request.send())
+        .await
+        .map_err(|_| anyhow::anyhow!("the server didn't answer within 30 seconds"))?
+        .map_err(|e| reqwest::Error::without_url(e).into())
+}
+
+/// Like [`probe_auth`]. A server that can't send parts of a file answers with
+/// the whole file: that response is returned too, so a download can read it
+/// instead of connecting and asking a second time.
+pub async fn open(
+    client: &Client,
+    url: &str,
+    headers: &reqwest::header::HeaderMap,
+    creds: &Credentials,
+    user_agent: &str,
+) -> Result<(ProbeInfo, Option<reqwest::Response>)> {
     let origin = Url::parse(url)?;
     let private = creds.is_private();
     let mut kept = true;
@@ -96,16 +117,13 @@ pub async fn probe_auth(
         let mut target = origin.clone();
         let mut hops = 0;
         loop {
-            let resp = scoped
+            let request = scoped
                 .get(target.clone())
                 .headers(plain_for(headers, &target))
                 .headers(creds.bound_for(&origin, &target, kept))
                 .header("Accept-Encoding", "identity")
-                .header(RANGE, "bytes=0-0")
-                .timeout(std::time::Duration::from_secs(30))
-                .send()
-                .await
-                .map_err(reqwest::Error::without_url)?;
+                .header(RANGE, "bytes=0-0");
+            let resp = send(request).await?;
             if !resp.status().is_redirection() {
                 break resp;
             }
@@ -118,15 +136,12 @@ pub async fn probe_auth(
             target = next;
         }
     } else {
-        client
+        let request = client
             .get(origin.clone())
             .headers(plain_for(headers, &origin))
             .header("Accept-Encoding", "identity")
-            .header(RANGE, "bytes=0-0")
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?
+            .header(RANGE, "bytes=0-0");
+        send(request).await?
     };
     let status = resp.status();
     let empty =
@@ -165,8 +180,9 @@ pub async fn probe_auth(
         .map(|n| sanitize_filename(&n))
         .unwrap_or_else(|| "download".into());
 
-    drop(resp);
-    Ok(ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept })
+    let whole = status == StatusCode::OK && identity(h);
+    let info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept };
+    Ok((info, whole.then_some(resp)))
 }
 
 /// `bytes 0-0/12345` -> 12345

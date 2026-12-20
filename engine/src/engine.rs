@@ -886,6 +886,22 @@ pub async fn download(
     global: &Global,
     pb: &ProgressBar,
 ) -> Result<Outcome> {
+    download_opened(client, info, None, dir, name, opts, global, pb).await
+}
+
+/// Like [`download`], reading the whole-file response [`crate::probe::open`]
+/// already got, if any.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_opened(
+    client: &Client,
+    info: &ProbeInfo,
+    opened: Option<reqwest::Response>,
+    dir: &Path,
+    name: Option<&str>,
+    opts: &Options,
+    global: &Global,
+    pb: &ProgressBar,
+) -> Result<Outcome> {
     std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
     let name = crate::probe::sanitize_filename(name.unwrap_or(&info.filename));
     let mut plain = opts.headers.clone();
@@ -924,7 +940,7 @@ pub async fn download(
             segmented(client, info, total, file.try_clone()?, resumed, &meta_path, opts, &auth, global, pb).await
         }
         _ => tokio::select! {
-            value=single_stream(client, info, &file, opts, &auth, global, pb)=>value,
+            value=single_stream(client, info, opened, &file, opts, &auth, global, pb)=>value,
             _=async {
                 loop {
                     if opts.live.as_ref().is_some_and(|l|l.cancelled()){break}
@@ -1459,9 +1475,11 @@ async fn segmented(
 }
 
 /// Servers without range support: one connection, no resume.
+#[allow(clippy::too_many_arguments)]
 async fn single_stream(
     client: &Client,
     info: &ProbeInfo,
+    opened: Option<reqwest::Response>,
     file: &File,
     opts: &Options,
     auth: &Auth<'_>,
@@ -1470,14 +1488,17 @@ async fn single_stream(
 ) -> Result<u64> {
     say(pb, "  no safe range validator: using 1 connection".into());
     let _permit = global.conns.clone().acquire_owned().await?;
-    let resp = client
-        .get(info.final_url.clone())
-        .headers(target_for(info.final_url.clone(), &info.origin, info.kept, auth.plain, auth.creds).headers.clone())
-        .header("Accept-Encoding", "identity")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(reqwest::Error::without_url)?;
+    let resp = match opened {
+        Some(resp) => resp,
+        None => client
+            .get(info.final_url.clone())
+            .headers(target_for(info.final_url.clone(), &info.origin, info.kept, auth.plain, auth.creds).headers.clone())
+            .header("Accept-Encoding", "identity")
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(reqwest::Error::without_url)?,
+    };
     if resp.status() != StatusCode::OK || !identity(resp.headers()) {
         bail!("expected a complete, unencoded file");
     }
@@ -1491,7 +1512,9 @@ async fn single_stream(
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(FLUSH + (256 << 10));
     let mut off = 0u64;
-    let started = Instant::now();
+    // Shown four times a second, with the speed of the last moments.
+    let (mut shown, mut shown_at, mut speed) = (0u64, Instant::now(), 0f64);
+    let mut written = Instant::now();
     loop {
         let next = tokio::time::timeout(READ_TIMEOUT, stream.next())
             .await
@@ -1510,15 +1533,25 @@ async fn single_stream(
             }
             None => true,
         };
-        if buf.len() >= FLUSH || (end && !buf.is_empty()) {
+        if buf.len() >= FLUSH || (!buf.is_empty() && (end || written.elapsed() >= FLUSH_EVERY)) {
             tokio::task::block_in_place(|| write_at(&file, &buf, off))?;
             off += buf.len() as u64;
             buf.clear();
-            pb.set_position(off);
-            let speed = off as f64 / started.elapsed().as_secs_f64();
+            written = Instant::now();
+        }
+        let secs = shown_at.elapsed().as_secs_f64();
+        if end || secs >= 0.25 {
+            let done = off + buf.len() as u64;
+            if secs > 0.05 {
+                let now = (done - shown) as f64 / secs;
+                speed = if speed == 0.0 { now } else { speed * 0.75 + now * 0.25 };
+            }
+            (shown, shown_at) = (done, Instant::now());
+            pb.set_position(done);
             if let Some(l) = &opts.live {
-                l.publish(total, off, speed, 1);
-                *l.segs.lock().unwrap() = vec![[0, total.unwrap_or(off), off]];
+                l.publish(total, done, speed, 1);
+                // End 0 = not known yet.
+                *l.segs.lock().unwrap() = vec![[0, total.unwrap_or(if end { done } else { 0 }), done]];
             }
             pb.set_message(format!("{}/s", HumanBytes(speed as u64)));
         }

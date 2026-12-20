@@ -197,3 +197,53 @@ async fn malformed_or_changed_ranges_are_never_published() {
         assert!(!dir.path().join("test.bin").exists());
     }
 }
+
+/// A server that ignores ranges (many download.php scripts, often far away)
+/// is asked once: the download reads the answer the probe already got. The
+/// size stays unknown when the server doesn't give it.
+#[tokio::test(flavor = "multi_thread")]
+async fn whole_file_answers_are_not_requested_twice() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/download.php?file=a.zip", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0; 8192];
+                let _ = s.read(&mut buf).await;
+                ASKED.fetch_add(1, SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nConnection: close\r\n\r\n").await;
+                for i in 0..6 {
+                    let _ = s.write_all(&pattern(i * 100_000, 100_000)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let ua = "test";
+    let client = anydl::engine::make_client(ua, None).unwrap();
+    let (info, opened) =
+        anydl::probe::open(&client, &url, &Default::default(), &Default::default(), ua).await.unwrap();
+    assert!(info.total.is_none() && !info.ranges && opened.is_some());
+    let live = std::sync::Arc::new(anydl::engine::Live::default());
+    let opts = anydl::engine::Options { live: Some(live.clone()), ..Default::default() };
+    let global = anydl::engine::Global::new(4, None);
+    let pb = indicatif::ProgressBar::hidden();
+    let job = anydl::engine::download_opened(&client, &info, opened, dir.path(), Some("a.zip"), &opts, &global, &pb);
+    tokio::pin!(job);
+    let mut early = false;
+    let out = loop {
+        tokio::select! {
+            r = &mut job => break r.unwrap(),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                let segs = live.segs.lock().unwrap().clone();
+                early |= segs.first().is_some_and(|s| s[2] > 0 && s[1] == 0);
+            }
+        }
+    };
+    assert!(early, "progress shows before the first megabyte, and not as finished");
+    assert_eq!(std::fs::read(out.path).unwrap(), pattern(0, 600_000));
+    assert_eq!(ASKED.load(SeqCst), 1);
+}
