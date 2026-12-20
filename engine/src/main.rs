@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use futures_util::StreamExt;
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
-use resolve::{extract_links, resolve, Kind};
+use resolve::{extract_links, Kind};
 use std::path::PathBuf;
 
 /// Tried in order. Some servers block a fake browser UA (it lacks the other
@@ -249,6 +249,12 @@ async fn run() -> Result<()> {
             adaptive: !cli.fixed,
             user_agent: USER_AGENTS[1].to_string(),
             multi_ip: !cli.single_ip,
+            credentials: match &cli.cookies {
+                Some(p) => anydl::auth::Credentials::from_netscape(
+                    &std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("can't read {}: {e}", p.display()))?,
+                ),
+                None => Default::default(),
+            },
             ..Default::default()
         },
         mo: media::MediaOpts {
@@ -383,8 +389,9 @@ async fn handle(app: &App<'_>, link: &str, pb: &ProgressBar) -> Result<()> {
     // Use the first identity the server accepts, for the whole download.
     let mut found = None;
     let mut last_err = None;
+    let none = Default::default();
     for (ua, c) in &app.clients {
-        match resolve(c, link).await {
+        match resolve::resolve_auth(c, link, &none, &app.opts.credentials, ua).await {
             Ok(kind) => {
                 found = Some((ua, c, kind));
                 break;
@@ -491,7 +498,7 @@ async fn page_files(app: &App<'_>, link: &str, pb: &ProgressBar) -> Result<()> {
     let mut failed = 0;
     for f in &found {
         let r = async {
-            let info = probe::probe(client, &f.url).await?;
+            let info = probe::probe_auth(client, &f.url, &Default::default(), &app.opts.credentials, ua).await?;
             if info.content_type.as_deref().is_some_and(|t| t.contains("text/html")) {
                 anyhow::bail!("{} is another web page, not a file", f.url);
             }
