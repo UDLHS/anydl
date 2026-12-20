@@ -19,7 +19,7 @@ npx @tauri-apps/cli@2 build --bundles nsis
 cd engine; cargo test --release
 cargo build --release
 cd ../app/src-tauri; cargo test
-cd ../..; node --test tests/handoff.cjs tests/recovery.cjs
+cd ../..; node --test tests/handoff.cjs tests/progress.cjs tests/youtube.cjs tests/recovery.cjs
 ```
 
 - Add a test that fails without your change, where that is possible.

@@ -1,47 +1,60 @@
 # anydl
 
-A free, open-source download manager for Windows, built with Rust and Tauri. It downloads files over several connections at once, resumes after interruptions, and handles torrents, videos and playlists, image galleries, lists of links and whole folders of files on a site. A browser extension hands downloads over to it.
+A free, open-source download manager for Windows. It downloads files over several connections at once, continues after interruptions, and handles videos, playlists, torrents, image galleries and whole folders of files on a website. A browser extension hands your downloads over to it.
 
-## Install
+![The anydl window](docs/images/main-window.png)
 
-Download the installer from [Releases](https://github.com/UDLHS/anydl/releases). It is for 64-bit Windows 10 and 11 and installs for your user only. The installer isn't code-signed yet, so check its SHA-256 against the one on the release page:
+## Get started
 
-```powershell
-Get-FileHash .\anydl_0.1.2_x64-setup.exe
-```
+1. **[Download the installer](https://github.com/UDLHS/anydl/releases/latest)** (64-bit Windows 10 or 11) and run it.
+2. **[Set up the browser extension](docs/browser-extension.md)** for Chrome, Edge or Brave. It takes about two minutes.
+3. Click any download in your browser. It opens in anydl.
 
-Files and torrents work right away. The first time you open a video or gallery link, anydl offers to download the programs it needs for that (yt-dlp, FFmpeg, Deno, gallery-dl) from their official release pages.
+The installer isn't code-signed yet. [Getting started](docs/getting-started.md) shows how to check it and what Windows may ask.
 
-anydl has no ads, accounts or telemetry. See [PRIVACY.md](PRIVACY.md).
+## Guides
 
-## What's in here
+| Guide | What it covers |
+|---|---|
+| [Getting started](docs/getting-started.md) | Installing, first start, updating, uninstalling |
+| [Browser extension](docs/browser-extension.md) | Setting it up, pairing, settings, updating |
+| [User guide](docs/user-guide.md) | Downloads, videos, torrents, Site Grabber, queue, options |
+| [Troubleshooting](docs/troubleshooting.md) | Slow downloads, logins, Resume, videos |
+| [Changelog](CHANGELOG.md) | What changed in each version |
+
+## What it does
+
+- **Several connections per file**, as many as actually help. One connection when the server allows no more.
+- **Safe resume.** It continues only when the server confirms it is still the same file.
+- **Videos, music and playlists** from many sites, with a choice of quality, or MP3 and M4A.
+- **Torrents and magnet links,** with a choice of files.
+- **Site Grabber** collects every PDF, image or other file type from a website.
+- **Your browser logins work,** so files from sites you are signed in to just download.
+- **No ads, accounts or telemetry.** See [PRIVACY.md](PRIVACY.md).
+
+## For developers
 
 | Folder | What it is |
 |---|---|
-| [`engine/`](engine/) | Rust download engine and `anydl` command-line tool. Multi-connection downloads with adaptive connection counts, resume, mirrors, SHA-256 checks, media through yt-dlp, torrents through librqbit, and a site grabber. |
-| [`app/`](app/) | Tauri v2 desktop app with a classic download-manager layout, a queue, a clipboard watcher, the tray, a browser bridge, and an NSIS installer. |
-| [`extension/`](extension/) | Chrome MV3 extension. It puts a download button on videos and hands over downloads and magnet links. |
-| [`bench/`](bench/) | Speed benchmarks against curl, aria2 and IDM. |
-| [`RESEARCH.md`](RESEARCH.md) | Research notes and the roadmap. |
+| [`engine/`](engine/) | Download engine and command-line tool, in Rust |
+| [`app/`](app/) | Desktop app, built with Tauri 2 |
+| [`extension/`](extension/) | Browser extension (Manifest V3) |
+| [`tests/`](tests/) | Browser handover and crash recovery tests |
+| [`bench/`](bench/) | Speed comparisons with curl, aria2 and IDM |
+| [`docs/development/`](docs/development/) | Research notes and the 0.1.2 engineering review |
 
-## Build
-
-You need the Rust toolchain and Node.js (for the Tauri CLI).
+You need the Rust toolchain and Node.js:
 
 ```powershell
-cd engine; cargo build --release        # command-line tool
-cd app; npx @tauri-apps/cli@2 build --bundles nsis   # desktop app and installer
+cd app
+npx @tauri-apps/cli@2 build --bundles nsis
 ```
 
-To use video links from a source build, run `anydl --install-tools` once, or put the programs in a `tools/` folder next to `engine/` and `app/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the tests.
-
-## Browser setup
-
-Update the desktop app and unpacked extension together. Open **Help → Browser extension** in anydl and paste the private code into **Pair with desktop app** in the extension popup. Files from sites you are signed in to in the browser download without signing in again; you can turn that off in the popup. See the [desktop guide](app/README.md) for installation and handover recovery.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the tests and pull requests, and [VERIFICATION.md](VERIFICATION.md) lists what has been tested and what hasn't.
 
 ## Responsible use
 
-anydl is a general-purpose download manager. Download only content you own, content that is freely licensed, or content you otherwise have the right to save, and respect each site's terms. anydl doesn't break DRM: Netflix, Spotify and other Widevine-protected services are out of scope, and DRM-protected media is refused.
+anydl is a general-purpose download manager. Download only content you own, content that is freely licensed, or content you otherwise have the right to save, and respect each site's terms. anydl doesn't break DRM: Netflix, Spotify and other protected services are out of scope, and DRM-protected media is refused.
 
 anydl is an independent project, not affiliated with or endorsed by any site or product named in this repository. Internet Download Manager (IDM) is a trademark of Tonec Inc. It's named here only as a comparison point in the benchmarks and research notes.
 

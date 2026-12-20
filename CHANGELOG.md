@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## 0.1.4 (2026-12-20)
+
+The first release after 0.1.1. Versions 0.1.2 and 0.1.3 were test builds and were not published.
 
 ### Media tools are no longer in the installer
 - **The installer is much smaller, and yt-dlp, FFmpeg, Deno and gallery-dl are downloaded only when you need them.** anydl lists them with their licenses and sizes, and after you click **Install** gets them from their official release pages. Each file is checked against a fixed SHA-256 before it is used. Stopped downloads continue where they were.
@@ -18,9 +20,21 @@
 
 ### Browser downloads
 - **Chrome's "Save As" window no longer opens for downloads anydl takes.** The extension now steps in before Chrome picks a name. When anydl isn't running, Chrome carries on as usual.
-- **They start much sooner.** The name and size come from Chrome, so the download box opens at once instead of asking the server again. When a server can only send the whole file, anydl reads the first answer instead of connecting a second time, which saves seconds on far-away servers.
-- **Cancel download** button in the progress window. It stops the download and deletes the partial file, and asks first above 10 MB. Pausing a download the server can't continue now warns that it would start over.
+- **Download File Info opens at once.** The name and size come from Chrome, so anydl doesn't ask the server first. You can change the name, folder and category before it starts.
+- **You don't lose a download that fails at the start.** Chrome keeps its copy on hold until anydl receives data, and continues it if anydl can't get the file.
+- Downloads started by sending a form stay in the browser, so a form is never sent twice.
+- The popup shows whether the app and the extension have the same version. A newer extension from the installer is loaded at the next browser start.
+- Requests you haven't answered yet are under **Browser requests** at the bottom of the window.
+
+### YouTube
+- The download button on a video opens a list of qualities and audio formats, with estimated sizes.
+
+### Progress window
+- **Cancel download** stops the download and deletes the partial file. It asks first above 10 MB.
+- **Pause and Resume also work when the server only sends the whole file,** as long as anydl stays open and the server keeps the connection.
+- When a file can't be resumed or has no size, the window says why and shows what the server answered.
 - A download of unknown size no longer says "0%" and "Finished" while data is still arriving, and the speed shown is the current one, not the average.
+- When a server can only send the whole file, anydl reads the first answer instead of connecting a second time, which saves seconds on far-away servers.
 
 ### Logins just work
 - **Sites you are signed in to in the browser no longer need anything extra.** The extension now passes the login of the download link and its page by default, so course files, for example from Moodle, download straight away. 0.1.1 had this switched off. It is still encrypted, sent only to anydl on your PC and used only for the site it belongs to, and you can turn it off in the popup.
@@ -30,7 +44,7 @@
 
 ### Security and reliability review
 
-Security and reliability fixes from an engineering review. Each fix has a regression test that fails on 0.1.1. Details are in [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
+Security and reliability fixes from an engineering review. Each fix has a regression test that fails on 0.1.1. Details are in [REVIEW-0.1.2.md](docs/development/review-0.1.2.md).
 
 ### Security
 - **Login credentials never follow a refreshed link to another server.** When a signed link expired, 0.1.1 fetched a new one and kept sending the old Cookie and Authorization headers, even if the new link pointed to another host or port. Each connection now holds its link and the headers allowed for that link as one value, and worker connections no longer follow redirects on their own.
@@ -50,11 +64,12 @@ Security and reliability fixes from an engineering review. Each fix has a regres
 - **Reserved names ignore case on Windows,** so two downloads can't both claim `File.zip` and `file.zip`.
 
 ### Faster
-- **Short downloads finish sooner.** Workers wake the controller as soon as they finish, instead of the controller noticing on its next 500 ms tick. See the benchmark numbers in [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
+- **Short downloads finish sooner.** Workers wake the controller as soon as they finish, instead of the controller noticing on its next 500 ms tick. See the benchmark numbers in [REVIEW-0.1.2.md](docs/development/review-0.1.2.md).
 - **A hard kill loses less.** Received data is written at least once a second and progress is checkpointed every second while data arrives (before: every 1 MiB per connection and every 4 s).
 
 ### Changed
 - One version number: `engine/Cargo.toml`. The app takes it from its own `Cargo.toml`, a test keeps the app, engine and extension versions equal, and `tauri.conf.json` no longer has a copy. The About box reads it from the app.
+- New guides in [docs](docs/getting-started.md).
 - New local benchmark harness: `node bench/local.cjs`.
 
 ## 0.1.1

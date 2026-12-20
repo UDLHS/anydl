@@ -11,7 +11,7 @@
 | Abrupt shutdown | A release CLI child process killed at 10 %, 40 % and 75 %, then resumed | Passed; 0.8–1.3 s of transfer lost |
 | Local benchmark | 240 runs of 0.1.1, 0.1.2 and curl, 100 KB to 100 MB, four server behaviours | All matched the source SHA-256 |
 
-Numbers for 0.1.2 (2026-12-18). See [REVIEW-0.1.2.md](REVIEW-0.1.2.md) for every finding, its cause, the fix and the test that proves it.
+Numbers for 0.1.2 (2026-12-18). See [REVIEW-0.1.2.md](docs/development/review-0.1.2.md) for every finding, its cause, the fix and the test that proves it.
 
 ### File integrity
 
@@ -56,7 +56,7 @@ In 0.1.1 a hard kill could lose up to 1 MiB per connection plus about 4 s of dat
 
 ### Third review (0.1.2)
 
-An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed link kept sending the old Cookie and Authorization headers to wherever it now pointed (including another host or port), and resume could join bytes from a different resource behind the same link. It also confirmed unscoped cookies, unsafe deletion of partials and torrent folders, loss of a damaged download list, a blocking inbox message, torrent names that could leave the download folder, slow checkpoints and a 500 ms completion delay. All are fixed with tests that fail on 0.1.1. Details: [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
+An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed link kept sending the old Cookie and Authorization headers to wherever it now pointed (including another host or port), and resume could join bytes from a different resource behind the same link. It also confirmed unscoped cookies, unsafe deletion of partials and torrent folders, loss of a damaged download list, a blocking inbox message, torrent names that could leave the download folder, slow checkpoints and a 500 ms completion delay. All are fixed with tests that fail on 0.1.1. Details: [REVIEW-0.1.2.md](docs/development/review-0.1.2.md).
 
 ### Media tools, first start and logins (2026-12-20)
 
@@ -67,12 +67,18 @@ An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed lin
 - The Moodle 407 answer was reproduced on a real server without a login, and the new message is shown.
 - Not checked: YouTube with the new FFmpeg build (YouTube answered 429 to the test network, with the old tools too), updating an installed 0.1.1, a signed-in Moodle download through the extension, and torrents with UPnP switched on or off.
 
+### Browser downloads (0.1.3 and 0.1.4)
+
+0.1.3 was checked with the installed app, the paired extension and Google Chrome together: a signed-in PDF, a refused request that Chrome then finished itself, a form download, a file of unknown size with Pause and Resume, and a timed comparison with Chrome and IDM on a local server. Every file matched its SHA-256. The details, including what was not checked, are in [browser-0.1.3.md](bench/results/browser-0.1.3.md).
+
+0.1.4 adds the Download File Info step for browser downloads and the YouTube quality list. It passes 60 engine tests, 17 app tests and 38 Node tests (handover, progress window, YouTube list and crash recovery).
+
 ## Remaining validation
 
-- Run the installed app with a real paired browser, including browser restart, multiple simultaneous requests and login-required media.
+- Repeat the browser checks after a browser restart, with several requests at once and with login-required video.
 - Test live torrent and media workflows. (yt-dlp update rollback is now tested with a stand-in yt-dlp in a temporary folder.)
 - Test HTTPS end to end: the HTTPS downgrade rules are covered by unit tests only.
 - Exercise disk-full, disconnected external drive, file locks, sleep and wake, and power loss on a test machine. The process interruption test does not simulate a power cut.
 - Measure sustained CPU, memory, disk and network use over long real downloads, and repeat controlled comparisons with IDM, aria2 and browsers. No adaptive tuning decision was made from localhost timings.
 
-See [test commands](engine/README.md#reliability-checks) and [installation and recovery](app/README.md).
+See [test commands](engine/README.md#reliability-checks) and [how the app works](app/README.md).

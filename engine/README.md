@@ -1,4 +1,4 @@
-# anydl engine (phase 1)
+# anydl engine
 
 Rust engine shared by the CLI and desktop application.
 
@@ -22,7 +22,7 @@ anydl --info <link>                        # just show what the link is
 - **Ctrl+C pauses.** Run the same command again to use the last valid checkpoint. Transfers without a safe range validator restart from zero.
 - Set `ANYDL_DEBUG=1` to see the connection controller's decisions.
 
-## Any link (phase 2)
+## Any link
 Paste any link. anydl tries these in order until something is found:
 1. **Direct file** → our multi-connection engine
 2. **Video or audio** (YouTube, TikTok, X, Facebook, Instagram, about 1,800 sites, plus videos embedded in any page) → yt-dlp
@@ -46,7 +46,7 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Login needed** — use the browser cookie option for sites that require authentication. The paired desktop extension can also supply cookies when enabled.
 - DRM-protected media (Netflix, Spotify, etc.) is detected and refused.
 
-## Speed v3 (phase 5)
+## Speed
 - **Mirrors** — eligible public HTTPS downloads can use up to four additional servers after discovering a SHA-256 digest through a same-origin Metalink response. Candidate size and prefix checks filter out obvious mismatches. The engine verifies the full digest before publishing a mixed-source file.
 - **Checksum:** when the site publishes a SHA-256 (Metalink), the finished file is checked against it. If the check fails, the file is deleted.
 - **Per-site memory:** the best connection count for each server is saved in `%LOCALAPPDATA%\anydl\hosts.json` for 30 days, so the next download starts at full speed instead of ramping up.
@@ -66,7 +66,7 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Credentials stay with their site.** Authorization and Proxy-Authorization go only to the origin they were given for; cookies follow RFC 6265 domain, path, Secure and expiry rules for every request. Worker connections never follow redirects: a link that starts redirecting mid-download goes through the same identity check as a refresh.
 - **Checkpoints:** received data is written at least every second and progress saved every second while it arrives, so a hard kill loses about one to two seconds of transfer.
 - **Finds links anywhere:** pasted text, clipboard or files.
-- **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet. Pages and streams arrive in phase 2, and torrents in the torrent phase.
+- **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet.
 - **Uses Windows' own TLS (Schannel)**, like curl and Edge. It identifies honestly first and uses a browser user agent only if the server refuses.
 
 ## Code map
@@ -84,7 +84,7 @@ Run these commands from the repository root. The engine integration tests use lo
 ~~~powershell
 cargo test --locked --manifest-path engine/Cargo.toml
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml
-node --test tests/handoff.cjs
+node --test tests/handoff.cjs tests/progress.cjs tests/youtube.cjs
 cargo build --locked --release --manifest-path engine/Cargo.toml
 node --test tests/recovery.cjs
 node bench/local.cjs --label mine

@@ -1,6 +1,6 @@
 ﻿# Benchmark results
 
-Local before/after numbers for 0.1.2 (loopback, `bench/local.cjs`) are in [REVIEW-0.1.2.md](../REVIEW-0.1.2.md#performance). The results below are older internet runs.
+Local before/after numbers for 0.1.2 (loopback, `bench/local.cjs`) are in [REVIEW-0.1.2.md](../docs/development/review-0.1.2.md#performance). The results below are older internet runs.
 
 ## vs IDM (2026-12-17, about 10:30–11:00, run back to back on the same Wi-Fi)
 
