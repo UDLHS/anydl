@@ -105,13 +105,13 @@ async fn inspect_link(
     let mut ext = ext;
     ext.cookies = session.as_ref().map(|p| p.to_path_buf());
     let skip = without_tools.unwrap_or(false);
-    let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), skip).await;
+    let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
     // Failed like an outdated yt-dlp fails: update it and look again.
     if info.kind == "error"
         && info.error.as_deref().is_some_and(|e| e.contains("yt-dlp may be out of date"))
         && updater::update_after_error(&m, &app).await
     {
-        info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), skip).await;
+        info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
     }
     if info.kind != "error" {
         return Ok(info);
@@ -120,7 +120,7 @@ async fn inspect_link(
     let mut sniffed = fallbacks.unwrap_or_default();
     sniffed.sort_by_key(|u| if u.contains(".m3u8") || u.contains(".mpd") { 0 } else { 1 });
     for u in sniffed.iter().take(4) {
-        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref(), skip).await;
+        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
         if alt.kind != "error" {
             return Ok(alt);
         }
@@ -173,6 +173,7 @@ fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) 
         description: r.description.clone().unwrap_or_default(),
         referer: ext.referer,
         cookies: ext.cookies,
+        user_agent: ext.user_agent,
         added: 0,
         finished: None,
         resumable: r.resumable,
@@ -192,7 +193,7 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
         return Ok(vec![m.add(job, req.start)]);
     }
     // Batch paste: inspect, then add with sensible defaults.
-    let info = inspect::inspect(&m, &req.url, None, None, false).await;
+    let info = inspect::inspect(&m, &req.url, None, None, None, false).await;
     let site = Some(info.site.clone()).filter(|s| !s.is_empty());
     let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
     let ids = match info.kind.as_str() {

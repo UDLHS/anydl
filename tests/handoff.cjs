@@ -43,6 +43,7 @@ async function simulate(mode) {
     if (route === 'add') {
       const request = JSON.parse(Buffer.from(plain));
       assert.equal(request.url, 'https://example.org/archive.zip');
+      assert.equal(request.userAgent, 'TestBrowser/1');
       assert.equal(Buffer.from(body).includes('demo-session'),false);
       if (mode!=='opted-out') {
         assert.equal(request.cookies.length,1);
@@ -59,7 +60,7 @@ async function simulate(mode) {
     if (mode === 'tampered' && route === 'add') receipt[20] ^= 1;
     return {ok:true,headers:new Headers(),json:async()=>receipt};
   }
-  vm.runInNewContext(source,{chrome,crypto,fetch,TextEncoder,AbortSignal,setTimeout(){}});
+  vm.runInNewContext(source,{chrome,navigator:{userAgent:'TestBrowser/1'},crypto,fetch,TextEncoder,AbortSignal,setTimeout(){}});
   await handle({id:7,state:'in_progress',url:'https://example.org/archive.zip'});
   assert.equal(cookieReads,['opted-out','unpaired'].includes(mode)?0:1);
   return events;

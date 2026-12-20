@@ -63,6 +63,9 @@ pub struct Job {
     pub referer: Option<String>,
     /// Netscape cookies.txt from the browser extension (logged-in sites).
     pub cookies: Option<PathBuf>,
+    /// The browser those cookies belong to.
+    #[serde(default)]
+    pub user_agent: Option<String>,
     pub added: u64,
     pub finished: Option<u64>,
     pub resumable: bool,
@@ -674,26 +677,28 @@ impl Manager {
                 // Browser identity first, then our own: use whichever gets the file.
                 let mut got = None;
                 let mut last_err = None;
-                for ua in [CHROME_UA, concat!("anydl/", env!("CARGO_PKG_VERSION"))] {
-                    let client = engine::make_client(ua, None)?;
-                    match probe::probe_auth(&client, &job.url, &headers, &creds, ua).await {
+                for (ua, creds) in identities(job.user_agent.as_deref(), &creds) {
+                    let client = engine::make_client(&ua, None)?;
+                    match probe::probe_auth(&client, &job.url, &headers, &creds, &ua).await {
                         Ok(info) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
-                            last_err = Some(anyhow::anyhow!(
+                            last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
                             ));
                         }
                         Ok(info) => {
-                            got = Some((ua, client, info));
+                            got = Some((ua, creds, client, info));
                             break;
                         }
-                        Err(e) => last_err = Some(e),
+                        Err(e) => {
+                            last_err.get_or_insert(e);
+                        }
                     }
                 }
-                let Some((ua, client, info)) = got else {
+                let Some((ua, creds, client, info)) = got else {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));
                 };
                 self.update(job.id, |j| j.resumable = info.ranges && info.validator().is_some());
-                let opts = engine::Options { headers, credentials: creds, user_agent: ua.to_string(), ..opts };
+                let opts = engine::Options { headers, credentials: creds, user_agent: ua, ..opts };
                 let out = engine::download(&client, &info, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
                 Ok(out.path)
             }
@@ -813,6 +818,14 @@ fn remove_torrent_files(j: &Job) {
     }
 }
 
+/// Who to be when asking for a file, best first: the browser, then ourselves
+/// (some servers only give a plain client the file). Logins only go out under
+/// the browser's own name: a site may end a session that changes its browser.
+pub fn identities(browser: Option<&str>, creds: &anydl::auth::Credentials) -> Vec<(String, anydl::auth::Credentials)> {
+    let own = concat!("anydl/", env!("CARGO_PKG_VERSION"));
+    vec![(browser.unwrap_or(CHROME_UA).to_string(), creds.clone()), (own.to_string(), Default::default())]
+}
+
 /// Browser cookies from a (decrypted, session-only) Netscape cookies.txt,
 /// each keeping its domain, path, Secure flag and expiry.
 pub fn credentials_from(path: Option<&Path>) -> anydl::auth::Credentials {
@@ -843,6 +856,7 @@ mod tests {
             description: String::new(),
             referer: None,
             cookies: None,
+            user_agent: None,
             added: 0,
             finished: None,
             resumable: true,
@@ -934,6 +948,7 @@ mod tests {
             description: String::new(),
             referer: None,
             cookies: None,
+            user_agent: None,
             added: 0,
             finished: None,
             resumable: true,

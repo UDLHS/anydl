@@ -18,6 +18,8 @@
 
 ### Logins just work
 - **Sites you are signed in to in the browser no longer need anything extra.** The extension now passes the login of the download link and its page by default, so course files, for example from Moodle, download straight away. 0.1.1 had this switched off. It is still encrypted, sent only to anydl on your PC and used only for the site it belongs to, and you can turn it off in the popup.
+- Your login is used under your browser's own name, because some sites end a session that seems to change browser. Sites that only give files to registered visitors (they answered "403 Forbidden") work too.
+- The command line's `--cookies` file now also applies to ordinary files, not only to video sites.
 - A site that still needs a login (401 or 407) now says so in plain words. 0.1.1 showed "407 Proxy Authentication Required".
 
 ### Security and reliability review

@@ -64,6 +64,8 @@ async function cookiesFor(...urls) {
 async function send({ url, pageUrl, referer, title, filename, kind, tabId }) {
   const body = {
     url, pageUrl, referer: referer || pageUrl, title, filename, kind,
+    // Some sites end a session that shows up under another browser name.
+    userAgent: navigator.userAgent,
     sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
     // On unless turned off in the popup: signed in here means signed in there.
     cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, pageUrl),

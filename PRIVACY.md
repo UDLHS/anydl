@@ -28,7 +28,7 @@ The extension needs wide permissions because a download can start on any site. I
 
 - It notices media addresses loaded by the page you are on, so it can offer them if the page link itself doesn't work. They are kept in memory for that tab only and go to anydl only when you press a download button.
 - When Chrome starts a download, it passes the link and the page address to anydl. You can turn this off in the popup.
-- **Your browser logins are used for the downloads you send to anydl**, so a site you are signed in to doesn't ask again. The extension reads only the cookies of that download link and its page, only when a download is handed over, and sends them only to anydl on your PC. To stop this, untick "Use my browser logins" in the popup.
+- **Your browser logins are used for the downloads you send to anydl**, so a site you are signed in to doesn't ask again. The extension reads only the cookies of that download link and its page, only when a download is handed over, and sends them, with your browser's name and version (its User-Agent), only to anydl on your PC. anydl then shows them to the site they belong to, as your browser would. To stop this, untick "Use my browser logins" in the popup.
 
 The extension talks only to anydl on your own PC (`127.0.0.1`). Messages are encrypted with the pairing key.
 

@@ -28,6 +28,8 @@ pub const PORT: u16 = 47321;
 pub struct External {
     pub referer: Option<String>,
     pub cookies: Option<PathBuf>,
+    /// The browser's own User-Agent, so its logins are used under its name.
+    pub user_agent: Option<String>,
 }
 
 pub fn externals() -> &'static Mutex<HashMap<u64, External>> {
@@ -62,6 +64,7 @@ struct Incoming {
     url: String,
     page_url: Option<String>,
     referer: Option<String>,
+    user_agent: Option<String>,
     title: Option<String>,
     filename: Option<String>,
     /// "video" (corner button), "link" (right-click menu), "download" (taken over).
@@ -305,7 +308,8 @@ pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
         };
         let cookies = (!inc.cookies.is_empty()).then(|| dir.join("cookies").join(format!("{token}.bin")));
         let referer = inc.referer.or_else(|| inc.page_url.clone());
-        map.insert(token, External { referer, cookies });
+        let user_agent = inc.user_agent.filter(|u| !u.is_empty() && u.len() <= 512 && u.bytes().all(|b| (b' '..=b'~').contains(&b)));
+        map.insert(token, External { referer, cookies, user_agent });
         links.push((
             inc.sent,
             LinkEvent {
@@ -524,6 +528,59 @@ mod tests {
         dismiss(dir, token).unwrap();
         assert!(accept(dir, &wire).is_err());
         assert!(pending(dir).unwrap().is_empty());
+    }
+
+    /// Registration-only sites (dataset pages, course files): the file needs
+    /// the browser's session cookie, and the browser's name with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signed_in_browser_download_works_like_in_the_browser() {
+        const FILE: &[u8] = b"a,b\n1,2\n";
+        let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/download.php?file=CSVs%2Fx.csv", server.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = server.accept().await.unwrap();
+                let mut buf = vec![0; 8192];
+                let n = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let ok = req.contains("cookie: token=abc") && req.contains("user-agent: testbrowser/1");
+                let head = if ok {
+                    format!("200 OK\r\nContent-Type: text/csv\r\nContent-Length: {}", FILE.len())
+                } else {
+                    "403 Forbidden\r\nContent-Length: 0".into()
+                };
+                s.write_all(format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                if ok {
+                    s.write_all(FILE).await.unwrap();
+                }
+            }
+        });
+
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let body = serde_json::json!({"url": url, "sent": crate::jobs::now(), "userAgent": "TestBrowser/1",
+          "cookies": [{"domain":"127.0.0.1","name":"Token","value":"abc","hostOnly":true,"httpOnly":true}]});
+        accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).unwrap();
+        let token = pending(dir).unwrap()[0].token.unwrap();
+        let ext = externals().lock().unwrap()[&token].clone();
+        let session = cookie_session(dir, ext.cookies.as_ref()).unwrap().unwrap();
+        let creds = crate::jobs::credentials_from(Some(&session));
+
+        let none = Default::default();
+        assert!(crate::jobs::identities(None, &none).iter().all(|(_, c)| !c.is_private()));
+        let ids = crate::jobs::identities(ext.user_agent.as_deref(), &creds);
+        // The login only ever goes out under the browser's own name.
+        assert!(ids.iter().all(|(ua, c)| c.is_private() == (ua == "TestBrowser/1")));
+        let (ua, c) = &ids[0];
+        let client = anydl::engine::make_client(ua, None).unwrap();
+        let headers = Default::default();
+        assert!(anydl::probe::probe_auth(&client, &url, &headers, &none, ua).await.is_err());
+        let info = anydl::probe::probe_auth(&client, &url, &headers, c, ua).await.unwrap();
+        let opts = anydl::engine::Options { credentials: c.clone(), user_agent: ua.clone(), ..Default::default() };
+        let global = anydl::engine::Global::new(4, None);
+        let pb = indicatif::ProgressBar::hidden();
+        let out = anydl::engine::download(&client, &info, dir, Some("x.csv"), &opts, &global, &pb).await.unwrap();
+        assert_eq!(fs::read(out.path).unwrap(), FILE);
     }
 
     #[test]

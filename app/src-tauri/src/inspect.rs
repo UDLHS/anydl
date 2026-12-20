@@ -1,6 +1,6 @@
 //! "What is this link?" — feeds the Download File Info dialog.
 
-use crate::jobs::{credentials_from, Manager, CHROME_UA};
+use crate::jobs::{credentials_from, identities, Manager, CHROME_UA};
 use anydl::{engine, media, resolve, scan};
 use reqwest::header::{HeaderMap, HeaderValue, REFERER};
 use serde::Serialize;
@@ -118,8 +118,6 @@ fn media_info(m: media::MediaInfo) -> LinkInfo {
     }
 }
 
-const HONEST_UA: &str = concat!("anydl/", env!("CARGO_PKG_VERSION"));
-
 fn file_info(info: anydl::probe::ProbeInfo, url: &str) -> LinkInfo {
     LinkInfo {
         kind: "file".into(),
@@ -178,6 +176,7 @@ pub async fn inspect(
     url: &str,
     referer: Option<&str>,
     cookies: Option<&PathBuf>,
+    browser: Option<&str>,
     without_tools: bool,
 ) -> LinkInfo {
     let url = url.trim();
@@ -209,12 +208,17 @@ pub async fn inspect(
     let creds = credentials_from(cookies.map(|p| p.as_path()));
     // Two identities, like the command line: some servers send browsers a
     // "your download starts in 5 seconds" page but a plain client the file;
-    // others only serve browsers. Prefer whichever gives a real file.
+    // others only serve browsers. Prefer whichever gives a real file. With a
+    // login, the browser goes first.
+    let mut ids = identities(browser, &creds);
+    if !creds.is_private() {
+        ids.reverse();
+    }
     let mut kind = None;
     let mut first_err = None;
-    for ua in [HONEST_UA, CHROME_UA] {
+    for (ua, creds) in &ids {
         let Ok(c) = engine::make_client(ua, None) else { continue };
-        match resolve::resolve_auth(&c, url, &headers, &creds, ua).await {
+        match resolve::resolve_auth(&c, url, &headers, creds, ua).await {
             Ok(k @ resolve::Kind::Direct(_)) => {
                 kind = Some(k);
                 break;
@@ -238,7 +242,7 @@ pub async fn inspect(
             if let Ok(c) = engine::make_client(CHROME_UA, None) {
                 if let Ok(found) = scan::scan(&c, url).await {
                     if let Some(f) = found.iter().find(|f| name_from_url(&f.url) == want) {
-                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_auth(&c, &f.url, &headers, &creds, CHROME_UA).await {
+                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_auth(&c, &f.url, &headers, &creds, browser.unwrap_or(CHROME_UA)).await {
                             return file_info(info, url);
                         }
                     }
