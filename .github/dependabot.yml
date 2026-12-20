@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: ["/engine", "/app/src-tauri"]
+    schedule: { interval: monthly }
+    groups:
+      rust: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: monthly }

@@ -23,7 +23,7 @@ The abrupt shutdown test used 12 MiB of random data. The resumed file matched it
 
 ### Browser handover
 
-Update the app and the extension together. Pair through **Help → Browser extension**. Browser cookies are off by default. Keep the pairing code private. An authenticated receipt means the desktop inbox saved a request. The user still decides whether to start the download.
+Update the app and the extension together. Pair through **Help → Browser extension**. Browser logins are used by default since 0.1.2 and can be turned off in the popup. Keep the pairing code private. An authenticated receipt means the desktop inbox saved a request. The user still decides whether to start the download.
 
 Chrome can finish while the app is accepting a request, and a lost receipt can leave both a browser copy and a desktop prompt. Check browser history before retrying. An interrupted session can leave temporary plaintext cookie files until the next app launch. Paused jobs can retain encrypted login data and private download links may appear in history and resume metadata.
 
@@ -57,6 +57,14 @@ In 0.1.1 a hard kill could lose up to 1 MiB per connection plus about 4 s of dat
 ### Third review (0.1.2)
 
 An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed link kept sending the old Cookie and Authorization headers to wherever it now pointed (including another host or port), and resume could join bytes from a different resource behind the same link. It also confirmed unscoped cookies, unsafe deletion of partials and torrent folders, loss of a damaged download list, a blocking inbox message, torrent names that could leave the download folder, slow checkpoints and a 500 ms completion delay. All are fixed with tests that fail on 0.1.1. Details: [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
+
+### Media tools, first start and logins (2026-12-20)
+
+- 58 engine tests, 15 app tests and 11 Node tests pass. New ones cover a download whose checksum doesn't match, zip entries that point outside the folder, finding each tool on its own, not updating the user's own yt-dlp, and turning browser logins off.
+- `anydl --install-tools` fetched all four tools from their official pages into an empty folder, with matching checksums.
+- A separate copy of the app (own id and data folder) was driven through its real window: first-start questions, the tools prompt, stopping and continuing the install, and then an MP3 of the openly licensed film Big Buck Bunny from archive.org.
+- The Moodle 407 answer was reproduced on a real server without a login, and the new message is shown.
+- Not checked: YouTube with the new FFmpeg build (YouTube answered 429 to the test network, with the old tools too), updating an installed 0.1.1, a signed-in Moodle download through the extension, and torrents with UPnP switched on or off.
 
 ## Remaining validation
 

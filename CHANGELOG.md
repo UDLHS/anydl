@@ -2,6 +2,26 @@
 
 ## 0.1.2 (unreleased)
 
+### Media tools are no longer in the installer
+- **The installer is much smaller, and yt-dlp, FFmpeg, Deno and gallery-dl are downloaded only when you need them.** anydl lists them with their licenses and sizes, and after you click **Install** gets them from their official release pages. Each file is checked against a fixed SHA-256 before it is used. Stopped downloads continue where they were.
+- Updating from 0.1.1: tools that are still on your PC keep working. If the old version is uninstalled first, anydl asks to install them again when you open a video link.
+- Options → Media tools shows what is installed. `anydl --install-tools` does the same on the command line.
+- If yt-dlp comes from your own PATH, anydl uses it but no longer updates it.
+
+### Privacy
+- **First-start questions.** Watching the clipboard, starting with Windows and opening a router port for torrents (UPnP) are now off until you turn them on. UPnP used to be always on. On the command line it is now `--upnp`.
+- New [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+
+### Licenses
+- Corrected the license of the packaged yt-dlp program (GPL-3.0-or-later, not the Unlicense), and added exact source links for everything 0.1.0 and 0.1.1 contained. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+- Added the license text of every Rust library, in `licenses/rust.html`.
+
+### Logins just work
+- **Sites you are signed in to in the browser no longer need anything extra.** The extension now passes the login of the download link and its page by default, so course files, for example from Moodle, download straight away. 0.1.1 had this switched off. It is still encrypted, sent only to anydl on your PC and used only for the site it belongs to, and you can turn it off in the popup.
+- A site that still needs a login (401 or 407) now says so in plain words. 0.1.1 showed "407 Proxy Authentication Required".
+
+### Security and reliability review
+
 Security and reliability fixes from an engineering review. Each fix has a regression test that fails on 0.1.1. Details are in [REVIEW-0.1.2.md](REVIEW-0.1.2.md).
 
 ### Security

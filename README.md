@@ -1,6 +1,18 @@
 # anydl
 
-A fast download manager for Windows that takes any link: files, videos, playlists, images, torrents and whole sites.
+A free, open-source download manager for Windows, built with Rust and Tauri. It downloads files over several connections at once, resumes after interruptions, and handles torrents, videos and playlists, image galleries, lists of links and whole folders of files on a site. A browser extension hands downloads over to it.
+
+## Install
+
+Download the installer from [Releases](https://github.com/UDLHS/anydl/releases). It is for 64-bit Windows 10 and 11 and installs for your user only. The installer isn't code-signed yet, so check its SHA-256 against the one on the release page:
+
+```powershell
+Get-FileHash .\anydl_0.1.2_x64-setup.exe
+```
+
+Files and torrents work right away. The first time you open a video or gallery link, anydl offers to download the programs it needs for that (yt-dlp, FFmpeg, Deno, gallery-dl) from their official release pages.
+
+anydl has no ads, accounts or telemetry. See [PRIVACY.md](PRIVACY.md).
 
 ## What's in here
 
@@ -21,11 +33,11 @@ cd engine; cargo build --release        # command-line tool
 cd app; npx @tauri-apps/cli@2 build --bundles nsis   # desktop app and installer
 ```
 
-The installer packs in yt-dlp, gallery-dl, Deno and ffmpeg from a `tools/` folder next to `engine/` and `app/`. That folder isn't in this repository; download those programs into it before building.
+To use video links from a source build, run `anydl --install-tools` once, or put the programs in a `tools/` folder next to `engine/` and `app/`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the tests.
 
 ## Browser setup
 
-Update the desktop app and unpacked extension together. Open **Help → Browser extension** in anydl and paste the private code into **Pair with desktop app** in the extension popup. Login cookies are opt-in. See the [desktop guide](app/README.md) for installation and handover recovery.
+Update the desktop app and unpacked extension together. Open **Help → Browser extension** in anydl and paste the private code into **Pair with desktop app** in the extension popup. Files from sites you are signed in to in the browser download without signing in again; you can turn that off in the popup. See the [desktop guide](app/README.md) for installation and handover recovery.
 
 ## Responsible use
 
@@ -35,4 +47,6 @@ anydl is an independent project, not affiliated with or endorsed by any site or 
 
 ## License
 
-[MIT](LICENSE). The installer also ships yt-dlp, gallery-dl, Deno and FFmpeg, each under its own license; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+[MIT](LICENSE). The libraries inside anydl and the separate media tools keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Found a security problem? See [SECURITY.md](SECURITY.md).
