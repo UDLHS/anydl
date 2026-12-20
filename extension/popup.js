@@ -10,7 +10,8 @@ chrome.storage.local.get(keys, s => {
 function status(){chrome.runtime.sendMessage({ type: 'status' }, r => {
   const ok = r && r.ok;
   document.getElementById('st').className = 'st ' + (ok ? 'on' : 'off');
-  document.getElementById('stText').textContent = ok ? 'connected' : 'disconnected';
+  document.getElementById('stText').textContent = ok ? 'Connected · '+r.version :
+    r?.desktop ? 'Update needed · app '+r.desktop+' / extension '+r.version : 'Disconnected · '+chrome.runtime.getManifest().version;
   document.getElementById('hint').style.display = ok ? 'none' : 'block';
 });
 }

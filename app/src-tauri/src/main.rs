@@ -57,8 +57,11 @@ fn browser_inbox(m: M) -> Result<Vec<bridge::LinkEvent>, String> {
     bridge::pending(&m.data_dir).map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn browser_file(url: String, filename: String, size: Option<u64>) -> Option<inspect::LinkInfo> {
-    inspect::from_browser(&url, &filename, size)
+fn browser_file(url: String, filename: Option<String>, size: Option<u64>) -> Option<inspect::LinkInfo> {
+    match filename {
+        Some(name) => inspect::from_browser(&url, &name, size),
+        None => inspect::direct_hint(&url),
+    }
 }
 #[tauri::command]
 fn dismiss_link(m: M, token: u64) -> Result<(), String> {
@@ -181,6 +184,9 @@ fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) 
         added: 0,
         finished: None,
         resumable: r.resumable,
+        response: String::new(),
+        resume_reason: String::new(),
+        browser_token: r.token.filter(|_| ext.download && kind == Kind::File),
         files: r.files.clone(),
         source: r.source.as_ref().map(PathBuf::from),
         owner: None,
@@ -197,7 +203,10 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
         return Ok(vec![m.add(job, req.start)]);
     }
     // Batch paste: inspect, then add with sensible defaults.
-    let info = inspect::inspect(&m, &req.url, None, None, None, false).await;
+    let info = match inspect::direct_hint(&req.url) {
+        Some(info) => info,
+        None => inspect::inspect(&m, &req.url, None, None, None, false).await,
+    };
     let site = Some(info.site.clone()).filter(|s| !s.is_empty());
     let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
     let ids = match info.kind.as_str() {
@@ -419,12 +428,14 @@ fn main() {
                 let _ = app.emit(
                     "external-link",
                     bridge::LinkEvent {
+                        sent: None,
                         token: None,
                         url,
                         page_url: None,
                         title: None,
                         filename: None,
                         size: None,
+                        video: None,
                         kind: "link".into(),
                         sniffed: vec![],
                     },

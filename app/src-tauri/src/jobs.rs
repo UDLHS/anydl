@@ -69,6 +69,12 @@ pub struct Job {
     pub added: u64,
     pub finished: Option<u64>,
     pub resumable: bool,
+    #[serde(default)]
+    pub response: String,
+    #[serde(default)]
+    pub resume_reason: String,
+    #[serde(default)]
+    pub browser_token: Option<u64>,
     /// Torrents: the picked files (None = all).
     #[serde(default)]
     pub files: Option<Vec<usize>>,
@@ -164,6 +170,7 @@ pub struct Manager {
     pub data_dir: PathBuf,
     app: AppHandle,
     dirty: Mutex<bool>,
+    wake: tokio::sync::Notify,
     persistence: Mutex<()>,
     torrents: tokio::sync::OnceCell<anydl::torrent::Torrents>,
     /// Problems found while loading, for the window to show once it is ready.
@@ -256,6 +263,7 @@ impl Manager {
             data_dir,
             app,
             dirty: Mutex::new(true),
+            wake: Default::default(),
             persistence: Mutex::new(()),
             torrents: tokio::sync::OnceCell::new(),
             warnings: Mutex::new(warnings),
@@ -354,6 +362,7 @@ impl Manager {
                     || self.data_dir.join("inbox").join(format!("{stem}.msg")).exists()
                     || external.values().any(|e| e.cookies.as_ref() == Some(&path))
                     || saved.jobs.iter().any(|j| j.cookies.as_ref() == Some(&path))
+                    || self.jobs.lock().unwrap().iter().any(|j| j.cookies.as_ref() == Some(&path))
                 {
                     continue;
                 }
@@ -371,12 +380,24 @@ impl Manager {
             .iter()
             .map(|j| {
                 let l = live.get(&j.id);
+                let segs = l.map(|l| l.segs.lock().unwrap().clone()).unwrap_or_default();
+                let mut job = j.clone();
+                if let Some(l) = l.filter(|l| j.status == Status::Running || l.hold.load(SeqCst)) {
+                    // The read in flight when Pause was clicked can still
+                    // deliver a chunk. Render both counts from one snapshot.
+                    job.done = match segs.as_slice() {
+                        [[0, _, pos]] if j.kind == Kind::File && !j.resumable => *pos,
+                        _ => l.done.load(SeqCst),
+                    };
+                    let total = l.total.load(SeqCst);
+                    if total > 0 { job.size = total; }
+                }
                 JobView {
-                    job: j.clone(),
+                    job,
                     speed: l.map(|l| l.speed.load(SeqCst)).unwrap_or(0),
                     conns: l.map(|l| l.conns.load(SeqCst)).unwrap_or(0),
                     stage: l.map(|l| l.stage.lock().unwrap().clone()).unwrap_or_default(),
-                    segs: l.map(|l| l.segs.lock().unwrap().clone()).unwrap_or_default(),
+                    segs,
                 }
             })
             .collect()
@@ -404,6 +425,7 @@ impl Manager {
         self.jobs.lock().unwrap().insert(0, job);
         drop(next);
         self.mark();
+        if start { self.wake.notify_one(); }
         id
     }
 
@@ -423,11 +445,17 @@ impl Manager {
 
     pub fn pause(&self, ids: &[u64]) {
         for id in ids {
-            if let Some(l) = self.live.lock().unwrap().get(id) {
-                l.cancel.store(true, SeqCst);
-            }
+            let active = self.live.lock().unwrap();
             self.update(*id, |j| {
-                if matches!(j.status, Status::Queued | Status::Later) {
+                if let Some(l) = active.get(id) {
+                    if j.status == Status::Running && j.kind == Kind::File && !j.resumable && !j.response.is_empty() && !l.cancelled() {
+                        l.hold.store(true, SeqCst);
+                        j.done = l.done.load(SeqCst);
+                        j.status = Status::Paused;
+                    } else if j.status == Status::Running {
+                        l.cancel.store(true, SeqCst);
+                    }
+                } else if matches!(j.status, Status::Queued | Status::Later) {
                     j.status = Status::Paused;
                 }
             });
@@ -436,13 +464,17 @@ impl Manager {
 
     pub fn resume(&self, ids: &[u64]) {
         for id in ids {
+            let active = self.live.lock().unwrap();
             self.update(*id, |j| {
-                if matches!(j.status, Status::Paused | Status::Error | Status::Later) {
+                if j.status == Status::Paused && active.get(id).is_some_and(|l| l.hold.swap(false, SeqCst)) {
+                    j.status = Status::Running;
+                } else if matches!(j.status, Status::Paused | Status::Error | Status::Later) {
                     j.status = Status::Queued;
                     j.error = None;
                 }
             });
         }
+        self.wake.notify_one();
     }
 
     pub fn stop_all(&self) {
@@ -488,16 +520,23 @@ impl Manager {
 
     /// Remove from the list; optionally delete the file and leftovers too.
     pub fn remove(&self, ids: &[u64], delete_files: bool) {
-        self.pause(ids);
+        let active = self.live.lock().unwrap();
+        for id in ids {
+            if let Some(l) = active.get(id) { l.cancel.store(true, SeqCst); }
+        }
         let removed: Vec<Job> = {
             let mut jobs = self.jobs.lock().unwrap();
             let (gone, keep): (Vec<Job>, Vec<Job>) = jobs.drain(..).partition(|j| ids.contains(&j.id));
             *jobs = keep;
             gone
         };
+        drop(active);
         let others: Vec<String> = self.jobs.lock().unwrap().iter().map(|j| j.url.clone()).collect();
-        for j in removed {
+        for mut j in removed {
             if j.kind == Kind::File && j.status != Status::Done {
+                if let Some(l) = self.live.lock().unwrap().get(&j.id) {
+                    j.part = l.path.lock().unwrap().clone().or(j.part);
+                }
                 remove_partials(j.clone(), others.contains(&j.url));
             }
             if delete_files {
@@ -527,12 +566,24 @@ impl Manager {
         self.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned()
     }
 
+    pub fn browser_job(&self, token: u64) -> Option<Job> {
+        let live = self.live.lock().unwrap();
+        let mut job = self.jobs.lock().unwrap().iter().find(|j| j.browser_token == Some(token)).cloned()?;
+        if let Some(l) = live.get(&job.id) {
+            job.done = l.done.load(SeqCst);
+        }
+        Some(job)
+    }
+
     /// Twice a second: start queued downloads while there's room, save.
     pub async fn run(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         let mut n = 0u64;
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {},
+                _ = self.wake.notified() => {},
+            }
             n += 1;
             let max = self.settings.lock().unwrap().max_parallel.max(1);
             let to_start: Vec<_> = {
@@ -548,6 +599,8 @@ impl Manager {
                     .take(max.saturating_sub(running))
                     .map(|j| {
                         j.status = Status::Running;
+                        j.response.clear();
+                        j.resume_reason.clear();
                         let live = Arc::new(engine::Live::default());
                         active.insert(j.id, live.clone());
                         (j.clone(), live)
@@ -616,33 +669,37 @@ impl Manager {
             }
         }
         let mut notify = None;
-        self.update(id, |j| match result {
-            Ok(path) => {
-                let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
-                if let Some(s) = size {
-                    j.size = s;
+        self.update(id, |j| {
+            if let Some(path) = live.path.lock().unwrap().clone() { j.part = Some(path); }
+            j.done = live.done.load(SeqCst);
+            match result {
+                Ok(path) => {
+                    let size = std::fs::metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.len());
+                    if let Some(s) = size {
+                        j.size = s;
+                    }
+                    j.done = j.size;
+                    if path.is_file() {
+                        j.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(j.name.clone());
+                    }
+                    j.path = Some(path);
+                    j.cookies = None;
+                    j.status = Status::Done;
+                    j.finished = Some(now());
+                    j.error = None;
+                    notify = Some(("done", j.name.clone()));
                 }
-                j.done = j.size;
-                if path.is_file() {
-                    j.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(j.name.clone());
+                Err(e) if engine::is_paused(&e) => {
+                    // The queue's "stop" set it to Later already; keep that.
+                    if j.status == Status::Running {
+                        j.status = Status::Paused;
+                    }
                 }
-                j.path = Some(path);
-                j.cookies = None;
-                j.status = Status::Done;
-                j.finished = Some(now());
-                j.error = None;
-                notify = Some(("done", j.name.clone()));
-            }
-            Err(e) if engine::is_paused(&e) => {
-                // The queue's "stop" set it to Later already; keep that.
-                if j.status == Status::Running {
-                    j.status = Status::Paused;
+                Err(e) => {
+                    j.status = Status::Error;
+                    j.error = Some(format!("{e:#}").lines().next().unwrap_or("failed").to_string());
+                    notify = Some(("error", j.name.clone()));
                 }
-            }
-            Err(e) => {
-                j.status = Status::Error;
-                j.error = Some(format!("{e:#}").lines().next().unwrap_or("failed").to_string());
-                notify = Some(("error", j.name.clone()));
             }
         });
         self.live.lock().unwrap().remove(&id);
@@ -679,8 +736,15 @@ impl Manager {
                 let mut last_err = None;
                 for (ua, creds) in identities(job.user_agent.as_deref(), &creds) {
                     let client = engine::make_client(&ua, None)?;
-                    match probe::open(&client, &job.url, &headers, &creds, &ua).await {
-                        Ok((info, _)) if info.content_type.as_deref().is_some_and(|t| t.starts_with("text/html")) => {
+                    let opened = tokio::select! {
+                        result = probe::open(&client, &job.url, &headers, &creds, &ua) => result,
+                        _ = async { while !live.cancelled() { tokio::time::sleep(Duration::from_millis(75)).await; } } => return Err(engine::Paused.into()),
+                    };
+                    match opened {
+                        Ok((info, _)) if info.content_type.as_deref().is_some_and(|t| {
+                            let mime = t.split(';').next().unwrap_or("").trim();
+                            mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
+                        }) => {
                             last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
                             ));
@@ -693,12 +757,23 @@ impl Manager {
                             last_err.get_or_insert(e);
                         }
                     }
+                    // Chrome holds the original response. Release it on failure
+                    // instead of making a second anonymous request to this site.
+                    if job.browser_token.is_some() { break; }
                 }
                 let Some((ua, creds, client, info, opened)) = got else {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));
                 };
                 live.set_stage("Receiving data");
-                self.update(job.id, |j| j.resumable = info.ranges && info.validator().is_some());
+                if job.browser_token.is_some() && job.size > 0 && info.total.is_some_and(|n| n != job.size) {
+                    anyhow::bail!("File size differs from Chrome's response. Returning the original download to Chrome.");
+                }
+                self.update(job.id, |j| {
+                    j.resumable = info.ranges && info.validator().is_some();
+                    j.response = info.response.clone();
+                    j.resume_reason = info.resume_reason().into();
+                    if let Some(n) = info.total { j.size = n; }
+                });
                 let opts = engine::Options { headers, credentials: creds, user_agent: ua, ..opts };
                 let out = engine::download_opened(&client, &info, opened, &job.dir, Some(&job.name), &opts, &global, &pb).await?;
                 Ok(out.path)
@@ -718,6 +793,7 @@ impl Manager {
                 crate::tools::required(tools.as_deref(), job.kind == Kind::Images).map_err(anyhow::Error::msg)?;
                 let tools = tools.as_deref().expect("checked above");
                 let mo = media::MediaOpts {
+                    output_name: Some(job.name.clone()),
                     quality: job.quality,
                     audio: job.audio.clone(),
                     cookies: job.cookies.clone(),
@@ -861,6 +937,9 @@ mod tests {
             added: 0,
             finished: None,
             resumable: true,
+            response: String::new(),
+            resume_reason: String::new(),
+            browser_token: None,
             files: None,
             source: None,
             owner: None,
@@ -953,6 +1032,9 @@ mod tests {
             added: 0,
             finished: None,
             resumable: true,
+            response: String::new(),
+            resume_reason: String::new(),
+            browser_token: None,
             files: None,
             source: Some(src.clone()),
             owner: None,

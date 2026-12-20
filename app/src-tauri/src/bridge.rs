@@ -26,6 +26,7 @@ pub const PORT: u16 = 47321;
 /// Referer and cookies that came with a link from the browser.
 #[derive(Clone, Debug, Default)]
 pub struct External {
+    pub download: bool,
     pub referer: Option<String>,
     pub cookies: Option<PathBuf>,
     /// The browser's own User-Agent, so its logins are used under its name.
@@ -57,10 +58,19 @@ fn slash() -> String {
     "/".into()
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct VideoChoice {
+    id: String,
+    selected: String,
+    qualities: Vec<anydl::media::Quality>,
+    audio_size: Option<u64>,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Incoming {
     sent: u64,
+    version: Option<String>,
     url: String,
     page_url: Option<String>,
     referer: Option<String>,
@@ -71,6 +81,7 @@ struct Incoming {
     size: Option<u64>,
     /// "video" (corner button), "link" (right-click menu), "download" (taken over).
     kind: Option<String>,
+    video: Option<VideoChoice>,
     #[serde(default)]
     cookies: Vec<BrowserCookie>,
     /// Media requests the extension saw on the page (m3u8, mp4...).
@@ -81,6 +92,7 @@ struct Incoming {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkEvent {
+    pub sent: Option<u64>,
     pub token: Option<u64>,
     pub url: String,
     pub page_url: Option<String>,
@@ -88,6 +100,7 @@ pub struct LinkEvent {
     pub filename: Option<String>,
     pub size: Option<u64>,
     pub kind: String,
+    pub video: Option<VideoChoice>,
     pub sniffed: Vec<String>,
 }
 
@@ -248,6 +261,11 @@ fn accept(dir: &Path, wire: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(crate::jobs::now().abs_diff(inc.sent) <= 60);
     let url = url::Url::parse(&inc.url)?;
     anyhow::ensure!(matches!(url.scheme(), "http" | "https" | "magnet"));
+    if inc.kind.as_deref() == Some("download") {
+        anyhow::ensure!(inc.version.as_deref() == Some(env!("CARGO_PKG_VERSION")));
+        anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none());
+        anyhow::ensure!(crate::inspect::from_browser(&inc.url, inc.filename.as_deref().unwrap_or(""), inc.size).is_some());
+    }
     let token = u64::from_be_bytes(wire[..8].try_into()?) >> 12;
     let folder = inbox(dir);
     fs::create_dir_all(&folder)?;
@@ -312,16 +330,18 @@ pub fn pending(dir: &Path) -> anyhow::Result<Vec<LinkEvent>> {
         let cookies = (!inc.cookies.is_empty()).then(|| dir.join("cookies").join(format!("{token}.bin")));
         let referer = inc.referer.or_else(|| inc.page_url.clone());
         let user_agent = inc.user_agent.filter(|u| !u.is_empty() && u.len() <= 512 && u.bytes().all(|b| (b' '..=b'~').contains(&b)));
-        map.insert(token, External { referer, cookies, user_agent });
+        map.insert(token, External { referer, cookies, user_agent, download: inc.kind.as_deref() == Some("download") });
         links.push((
             inc.sent,
             LinkEvent {
+                sent: Some(inc.sent),
                 token: Some(token),
                 url: inc.url,
                 page_url: inc.page_url,
                 title: inc.title,
                 filename: inc.filename,
                 size: inc.size,
+                video: inc.video,
                 kind: inc.kind.unwrap_or_else(|| "link".into()),
                 sniffed: inc.sniffed.into_iter().take(20).collect(),
             },
@@ -346,6 +366,33 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+#[derive(Deserialize)]
+struct Watch {
+    sent: u64,
+    token: u64,
+}
+
+fn watch(mgr: &Manager, route: &str, wire: &[u8]) -> anyhow::Result<String> {
+    use crate::jobs::Status;
+    let dir = &mgr.data_dir;
+    let req: Watch = serde_json::from_slice(&open(dir, route, wire)?)?;
+    anyhow::ensure!(crate::jobs::now().abs_diff(req.sent) <= 30);
+    let state = match mgr.browser_job(req.token) {
+        None if inbox(dir).join(format!("{}.msg", req.token)).try_exists()? => "confirming",
+        None => "cancelled",
+        Some(j) => match j.status {
+            Status::Done => "done",
+            Status::Paused => "paused",
+            Status::Error => "failed",
+            Status::Running if j.done > 0 => "receiving",
+            Status::Later => "paused",
+            _ => "waiting",
+        }
+    };
+    let payload = [&wire[..12], state.as_bytes()].concat();
+    Ok(serde_json::to_string(&seal(dir, "receipt", &payload)?)?)
 }
 
 pub async fn serve(app: AppHandle, mgr: Arc<Manager>) {
@@ -421,7 +468,7 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
     }
     let resp = match (method, path) {
         ("OPTIONS", _) => reply("204 No Content", String::new()),
-        ("POST", "/add" | "/ping") => {
+        ("POST", "/add" | "/ping" | "/watch" | "/version") => {
             if len > 4 << 20 {
                 return Ok(());
             }
@@ -436,7 +483,19 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
                 return Ok(());
             }
             let wire = &buf[head_end..];
-            if path == "/ping" {
+            if path == "/version" {
+                match open(&mgr.data_dir, "version", wire).and_then(|_| {
+                    seal(&mgr.data_dir, "receipt", &[&wire[..12], env!("CARGO_PKG_VERSION").as_bytes()].concat())
+                }) {
+                    Ok(receipt) => reply("200 OK", serde_json::to_string(&receipt).unwrap()),
+                    Err(_) => reply("403 Forbidden", "{}".into()),
+                }
+            } else if path == "/watch" {
+                match watch(&mgr, &path[1..], wire) {
+                    Ok(receipt) => reply("200 OK", receipt),
+                    Err(_) => reply("403 Forbidden", "{}".into()),
+                }
+            } else if path == "/ping" {
                 match open(&mgr.data_dir, "ping", wire).and_then(|_| seal(&mgr.data_dir, "receipt", &wire[..12])) {
                     Ok(receipt) => reply("200 OK", serde_json::to_string(&receipt).unwrap()),
                     Err(_) => reply("403 Forbidden", "{}".into()),
@@ -445,6 +504,11 @@ async fn handle(mut sock: TcpStream, app: AppHandle, mgr: Arc<Manager>) -> std::
                 match accept(&mgr.data_dir, wire) {
                     Ok(receipt) => {
                         show_main(&app);
+                        if open(&mgr.data_dir, "add", wire).ok()
+                            .and_then(|p| serde_json::from_slice::<Incoming>(&p).ok())
+                            .is_some_and(|i| i.version.as_deref() != Some(env!("CARGO_PKG_VERSION"))) {
+                            let _ = app.emit("extension-outdated", ());
+                        }
                         let _ = app.emit("inbox-changed", ());
                         reply("200 OK", receipt)
                     }
@@ -486,12 +550,14 @@ pub fn watch_clipboard(app: AppHandle, mgr: Arc<Manager>) {
                 let _ = app.emit(
                     "clipboard-link",
                     LinkEvent {
+                        sent: None,
                         token: None,
                         url: url.clone(),
                         page_url: None,
                         title: None,
                         filename: None,
                         size: None,
+                        video: None,
                         kind: "clipboard".into(),
                         sniffed: vec![],
                     },
@@ -564,10 +630,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path();
         let body = serde_json::json!({"url": url, "sent": crate::jobs::now(), "userAgent": "TestBrowser/1",
+          "kind":"download", "version":env!("CARGO_PKG_VERSION"), "filename":"x.csv", "size":FILE.len(),
           "cookies": [{"domain":"127.0.0.1","name":"Token","value":"abc","hostOnly":true,"httpOnly":true}]});
         accept(dir, &seal(dir, "add", body.to_string().as_bytes()).unwrap()).unwrap();
         let token = pending(dir).unwrap()[0].token.unwrap();
         let ext = externals().lock().unwrap()[&token].clone();
+        assert!(ext.download);
+        assert_eq!(pending(dir).unwrap()[0].filename.as_deref(), Some("x.csv"));
         let session = cookie_session(dir, ext.cookies.as_ref()).unwrap().unwrap();
         let creds = crate::jobs::credentials_from(Some(&session));
 

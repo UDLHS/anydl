@@ -67,6 +67,7 @@ td.name span{overflow:hidden;text-overflow:ellipsis}
 .empty b{color:var(--text);font-size:15px}
 .status{height:24px;display:flex;align-items:center;gap:16px;padding:0 10px;background:var(--panel-2);border-top:1px solid var(--line);color:var(--muted);font-size:12px;flex:none}
 .status b{color:var(--text);font-weight:600}
+#inbox{border:0;background:none;color:var(--accent);cursor:pointer;text-decoration:underline;white-space:nowrap}
 /* dialogs */
 .dim{position:fixed;inset:0;background:#0003;display:none;z-index:30}
 .dlg{position:fixed;background:var(--panel);border:1px solid #0005;border-radius:8px;box-shadow:0 16px 40px #0005;display:none;flex-direction:column;overflow:hidden;z-index:31;max-height:calc(100vh - 20px)}
@@ -152,3 +153,9 @@ select.inp{padding:0 4px}
 #pairCode{margin-top:8px;padding:7px;user-select:text;font-family:Consolas,monospace}
 @media(max-width:960px){.tools{overflow-x:auto;overflow-y:hidden}.tools>*{flex-shrink:0}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition:none!important}}
+#pHeaders{font:12px/1.45 Consolas,monospace;white-space:normal;user-select:text;margin:0 0 8px}
+#dProg .btns{flex-wrap:wrap}
+#dProg .btn{padding:0 10px}
+#dProg .bd{min-height:0}
+#dProg .bd>*{flex:none}
+#dProg #pResume{white-space:normal}

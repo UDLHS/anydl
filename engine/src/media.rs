@@ -280,6 +280,8 @@ fn ytdlp_error(stderr: &[u8]) -> String {
 
 #[derive(Clone, Debug, Default)]
 pub struct MediaOpts {
+    /// Single-file name chosen in the desktop dialog. Use the actual container extension.
+    pub output_name: Option<String>,
     /// Max video height (1080, 720, ...). None = best.
     pub quality: Option<u32>,
     /// Audio only: "mp3", "m4a" or "best" (keep original format).
@@ -429,7 +431,7 @@ pub async fn download_one(ctx: &Ctx<'_>, url: &str, pb: &ProgressBar) -> Result<
     single(ctx, url, pb).await
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Quality {
     pub height: u32,
     /// Approximate size with audio, if the site says.
@@ -727,7 +729,9 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
     }
 
     std::fs::create_dir_all(ctx.dir).with_context(|| format!("can't create {}", ctx.dir.display()))?;
-    let base = probe::sanitize_filename(title);
+    let base = probe::sanitize_filename(ctx.mo.output_name.as_deref()
+        .and_then(|name| Path::new(name).file_stem())
+        .and_then(|stem| stem.to_str()).unwrap_or(title));
     let id = probe::sanitize_filename(v["id"].as_str().unwrap_or("x"));
     let webpage = v["webpage_url"].as_str().unwrap_or(page_url);
 

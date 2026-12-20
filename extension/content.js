@@ -45,18 +45,23 @@
     .row{display:flex;gap:6px;justify-content:flex-end}
     .b.alt{padding:0 12px;background:linear-gradient(#4a5563,#353d48)}
     .b.alt:hover{background:linear-gradient(#566273,#3e4753)}
+    .choices{position:absolute;right:0;width:218px;box-sizing:border-box;padding:5px;border-radius:10px;background:#19212e;color:white;box-shadow:0 5px 18px #0006;overflow:auto}
+    .choices button{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;width:100%;background:none;border:0;color:inherit;font:600 13px "Segoe UI",sans-serif;cursor:pointer;border-radius:5px}
+    .choices button:hover,.choices button:focus-visible{background:#1764b7}
+    .choices small,.choices button:last-child{color:#c1dcfc;font-weight:400}
+    .choices button:last-child{border-top:1px solid #ffffff30}
     .tip{position:absolute;top:36px;right:0;max-width:260px;background:#1d2127;color:#fff;font:12px/1.4 "Segoe UI",system-ui,sans-serif;padding:7px 10px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.4);display:none}
   </style>
   <div class="row"><div class="b alt" title="Pick videos from the whole playlist">Whole playlist</div>
-  <div class="b main" part="button"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="rgba(255,255,255,.18)"/><path d="M12 5v9m-4-4 4 4 4-4M7 18h10" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download this video</span></div></div>
-  <div class="tip"></div>`;
+  <div class="b main" role="button" tabindex="0" part="button"><svg viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="rgba(255,255,255,.18)"/><path d="M12 5v9m-4-4 4 4 4-4M7 18h10" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download this video</span></div></div>
+  <div class="choices" hidden></div><div class="tip"></div>`;
   const btn = root.querySelector('.main'), alt = root.querySelector('.alt'), label = root.querySelector('span'), tip = root.querySelector('.tip');
   // Added to the page only when a video first needs the button.
   const attach = () => { if (!host.isConnected) (document.fullscreenElement || document.body || document.documentElement).appendChild(host); };
 
   let current = null, hideTimer = 0;
 
-  function hide() { host.style.display = 'none'; current = null; }
+  function hide() { closeMenu(); host.style.display = 'none'; current = null; }
 
   function place() {
     if (!current) return;
@@ -87,12 +92,13 @@
   function reset() {
     busy = false;
     btn.className = 'b main'; tip.style.display = 'none';
-    label.textContent = target && target.kind === 'playlist' ? 'Download playlist' : 'Download this video';
+    label.textContent = target && target.kind === 'playlist' ? 'Download playlist' : videoId(target) ? 'Download this video ▾' : 'Download this video';
     alt.style.display = target && target.list ? 'flex' : 'none';
   }
   function setTarget(t) {
     const same = t && target && t.kind === target.kind && t.url === target.url && t.list === target.list;
     target = t;
+    if (!same) closeMenu();
     if (!same && !busy) { reset(); place(); }
   }
 
@@ -149,7 +155,7 @@
     requestAnimationFrame(() => {
       pending = false;
       const { clientX: x, clientY: y } = e;
-      if (host.style.display === 'block' && inside(host.getBoundingClientRect(), x, y)) { hovering = true; clearTimeout(hideTimer); return; }
+      if (host.style.display === 'block' && (e.target===host || inside(host.getBoundingClientRect(), x, y) || (!menu.hidden && inside(menu.getBoundingClientRect(),x,y)))) { hovering = true; clearTimeout(hideTimer); return; }
       hovering = false;
       if (current && inside(current.getBoundingClientRect(), x, y)) { clearTimeout(hideTimer); setTarget(targetFor(current, x, y)); place(); return; }
       // Players cover the video with their own controls: find the video under the pointer.
@@ -181,10 +187,92 @@
   }
   const isFeed = () => !POST_RE.test(location.pathname + location.search);
 
-  function sendTo(pageUrl, src) {
+  const menu = root.querySelector('.choices');
+  function videoId(t) {
+    if (!YT || t?.kind !== 'video') return null;
+    const u = new URL(t.url);
+    const id = u.pathname === '/watch' ? u.searchParams.get('v') : u.pathname.match(/^\/(?:shorts|embed)\/([^/]+)/)?.[1];
+    return /^[\w-]{11}$/.test(id || '') ? id : null;
+  }
+  function closeMenu() {
+    menu.hidden = true;
+    btn.setAttribute('aria-expanded','false');
+  }
+  function playerInfo(id) {
+    // The page can change this attribute. Only accept scalar display values
+    // for the video already targeted by the isolated content script.
+    let data;
+    const key = 'data-anydl-info';
+    current.removeAttribute(key);
+    current.dispatchEvent(new Event('anydl-video-info',{bubbles:true,composed:true}));
+    const raw = current.getAttribute(key);
+    current.removeAttribute(key);
+    if (!raw || raw.length > 8192) return null;
+    try { data = JSON.parse(raw); } catch { return null; }
+    if (data?.id !== id || !Array.isArray(data.qualities)) return null;
+    const bytes = n => Number.isSafeInteger(n) && n>0 ? n : null;
+    const qualities = [];
+    for (const q of data.qualities) {
+      const h = q?.height;
+      if (Number.isInteger(h) && h>=72 && h<=8640 && !qualities.some(x=>x.height===h))
+        qualities.push({height:h,size:bytes(q.size)});
+    }
+    qualities.sort((a,b)=>b.height-a.height);
+    return {title: typeof data.title==='string' ? data.title.slice(0,180) : '',
+      video:{id,qualities:qualities.slice(0,16),audio_size:bytes(data.audio_size)}};
+  }
+  function openMenu(id) {
+    const info = playerInfo(id);
+    const url = 'https://www.youtube.com/watch?v=' + id;
+    const page = location.href;
+    menu.replaceChildren();
+    const option = (text, selected, bytes) => {
+      const item = document.createElement('button');
+      item.textContent = text;
+      if (bytes) {
+        const size = document.createElement('small');
+        size.textContent = '≈ ' + (bytes/1048576).toFixed(1) + ' MB';
+        item.append(size);
+      }
+      item.onclick = event => {
+        if (!event.isTrusted || busy) return;
+        closeMenu();
+        if (!current?.isConnected || videoId(target)!==id || location.href!==page) return;
+        if (!selected) return sendTo(url,null);
+        const fresh = playerInfo(id);
+        if (!fresh) { hide(); return; }
+        sendTo(url,null, {...info.video,selected}, fresh.title || info.title || id);
+      };
+      menu.append(item);
+    };
+    if (info) {
+      for (const q of info.video.qualities) option(q.height+'p','v'+q.height,q.size);
+      if (!info.video.qualities.length) option('Best available','best');
+      option('Audio only · M4A','m4a',info.video.audio_size);
+      option('Audio only · MP3','mp3');
+    }
+    option(info?.video.qualities.length ? 'More options in anydl…' : 'Find qualities in anydl…',null);
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded','true');
+    const rect = host.getBoundingClientRect();
+    const above = innerHeight-rect.bottom < 180 && rect.top > innerHeight-rect.bottom;
+    menu.style.top = above ? 'auto' : '34px';
+    menu.style.bottom = above ? '34px' : 'auto';
+    menu.style.maxHeight = Math.min(410,(above ? rect.top : innerHeight-rect.bottom)-10)+'px';
+  }
+  host.addEventListener('mouseenter',()=>{hovering=true;clearTimeout(hideTimer);});
+  document.addEventListener('pointerdown',e=>{if(e.target!==host) closeMenu();},true);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape') closeMenu();},true);
+  document.addEventListener('yt-navigate-start',hide);
+  btn.addEventListener('keydown',e=>{
+    if(e.key==='Enter'||e.key===' '){ e.preventDefault(); e.stopPropagation(); btn.click(); }
+  });
+
+  function sendTo(pageUrl, src, video, title=document.title) {
+    closeMenu();
     busy = true;
     label.textContent = 'Sending to anydl…';
-    chrome.runtime.sendMessage({ type: 'video', pageUrl, src, title: document.title }, res => {
+    chrome.runtime.sendMessage({ type: 'video', pageUrl, src, video, title }, res => {
       if (res && res.ok) { btn.className = 'b ok'; label.textContent = 'Sent to anydl'; }
       else {
         btn.className = 'b bad'; label.textContent = 'anydl not running';
@@ -194,7 +282,9 @@
     });
   }
   btn.addEventListener('click', () => {
-    const v = current; if (!v) return;
+    const v = current; if (!v || busy) return;
+    const id = videoId(target);
+    if (id) return menu.hidden ? openMenu(id) : closeMenu();
     const t = target || { kind: 'video', url: location.href };
     // A direct file the page plays (not YouTube's blob: streams or fragments).
     const src = t.kind === 'video' && !YT && /^https?:/.test(v.currentSrc || '') && !/\.(m4s|ts)(\?|$)/.test(v.currentSrc) ? v.currentSrc : null;

@@ -27,10 +27,13 @@ These are off until you turn them on. anydl asks about them when it first starts
 The extension needs wide permissions because a download can start on any site. It uses them like this:
 
 - It notices media addresses loaded by the page you are on, so it can offer them if the page link itself doesn't work. They are kept in memory for that tab only and go to anydl only when you press a download button.
-- When Chrome starts a download, it passes the link and the page address to anydl. You can turn this off in the popup.
+- On YouTube the video menu reads the current player's title, video ID, resolutions and available size estimates on the page. Opening the menu makes no network requests. Selecting a format passes these details to anydl for confirmation.
+- When Chrome starts a supported download, the extension passes its link, page address, filename and known size to anydl for confirmation. You can turn this off in the popup.
 - **Your browser logins are used for the downloads you send to anydl**, so a site you are signed in to doesn't ask again. The extension reads only the cookies of that download link and its page, only when a download is handed over, and sends them, with your browser's name and version (its User-Agent), only to anydl on your PC. anydl then shows them to the site they belong to, as your browser would. To stop this, untick "Use my browser logins" in the popup.
 
-The extension talks only to anydl on your own PC (`127.0.0.1`). Messages are encrypted with the pairing key.
+For ordinary browser downloads the extension sends the download URL's matching cookies. It briefly remembers up to 256 non-GET request URLs in memory to avoid repeating form submissions. It never reads form bodies. The app records the response status, byte counts, range information and validator availability with the job. The diagnostics exclude cookie values and raw ETags.
+
+The extension talks to anydl on your own PC (`127.0.0.1`). Messages are encrypted with the pairing key. If the app reports a later transfer failure, the extension may ask Chrome to retry the original GET.
 
 anydl sends cookies only to the sites they belong to. yt-dlp and gallery-dl can only read cookies from a plain text file, so anydl writes a temporary one while they run and deletes it afterwards. If your PC crashes in between, the file is deleted the next time anydl starts.
 

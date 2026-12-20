@@ -27,7 +27,7 @@ jobs:
         working-directory: engine
       - run: cargo build --release --locked
         working-directory: engine
-      - run: node --test tests/handoff.cjs tests/recovery.cjs
+      - run: node --test tests/handoff.cjs tests/progress.cjs tests/youtube.cjs tests/recovery.cjs
 
   app:
     runs-on: windows-latest

@@ -26,9 +26,23 @@ pub struct ProbeInfo {
     /// The redirect chain never left the origin, so bound credentials
     /// (Authorization, raw Cookie) may go to `final_url`.
     pub kept: bool,
+    /// Safe to show in the desktop UI. Never retain cookies or redirect URLs here.
+    pub response: String,
 }
 
 impl ProbeInfo {
+    pub fn resume_reason(&self) -> &'static str {
+        if self.total == Some(0) {
+            "Empty file"
+        } else if !self.ranges {
+            "No usable byte range returned"
+        } else if self.validator().is_none() {
+            "Ranges available, but no strong file validator"
+        } else {
+            "Yes"
+        }
+    }
+
     /// Only strong validators can safely join separate HTTP responses.
     pub fn validator(&self) -> Option<&str> {
         if let Some(tag) = self.etag.as_deref() {
@@ -181,7 +195,18 @@ pub async fn open(
         .unwrap_or_else(|| "download".into());
 
     let whole = status == StatusCode::OK && identity(h);
-    let info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept };
+    // Allowlist numerical range/length evidence and validator presence. Raw
+    // ETags can contain user identifiers, so don't log their values.
+    let length = header(reqwest::header::CONTENT_LENGTH).and_then(|s| s.parse::<u64>().ok());
+    let range = header(CONTENT_RANGE).and_then(|s| exact_range(&s));
+    let response = format!("Range: bytes=0-0 → HTTP {} · Content-Length: {} · Content-Range: {} · ETag: {} · Last-Modified: {}",
+        status.as_u16(),
+        length.map_or("absent".into(), |n| n.to_string()),
+        range.map_or_else(|| if empty { "bytes */0" } else if h.contains_key(CONTENT_RANGE) { "invalid" } else { "absent" }.to_string(),
+            |(a,b,n)| format!("bytes {a}-{b}/{n}")),
+        match etag.as_deref() { None => "absent", Some(s) if s.starts_with("W/") => "weak", _ => "present" },
+        if last_modified.is_some() { "present" } else { "absent" });
+    let info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept, response };
     Ok((info, whole.then_some(resp)))
 }
 
@@ -281,6 +306,7 @@ mod tests {
             last_modified: Some("Sun, 06 Nov 1994 08:49:37 GMT".into()),
             date: None,
             kept: true,
+            response: String::new(),
         };
         assert_eq!(info.validator(), None);
         info.date = Some("Sun, 06 Nov 1994 08:49:45 GMT".into());

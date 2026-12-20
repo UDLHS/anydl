@@ -43,6 +43,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// ...and at least this often while anything changes.
 const SAVE_IDLE: Duration = Duration::from_secs(4);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
+// A range can be retried cheaply. A full response may be the only copy.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 /// Each request asks for about this many seconds of data at the connection's
 /// current speed, then the connection is reused for the next request.
 const CHUNK_SECS: f64 = 4.0;
@@ -98,6 +100,8 @@ pub struct Live {
     pub stage: Mutex<String>,
     /// Set to pause: workers stop, progress is saved, download() returns [`Paused`].
     pub cancel: AtomicBool,
+    /// Hold a non-resumable response open while the app is running.
+    pub hold: AtomicBool,
     /// The output path this download reserved (its partial file is this
     /// plus `.anydl-part`, its sidecar this plus `.anydl`).
     pub path: Mutex<Option<PathBuf>>,
@@ -201,7 +205,7 @@ pub fn make_client(ua: &str, pin: Option<(&str, SocketAddr)>) -> Result<Client> 
     let mut b = Client::builder()
         .user_agent(ua)
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(READ_TIMEOUT)
+        .read_timeout(STREAM_TIMEOUT)
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(30))
         .pool_max_idle_per_host(64);
@@ -568,7 +572,7 @@ async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64
         .header("Accept-Encoding", "identity")
         .header(RANGE, format!("bytes={}-{}", from, to - 1));
     let request = if src.mirror { request } else { request.header("If-Range", &sh.validator) };
-    let resp = request.send().await.map_err(reqwest::Error::without_url)?;
+    let resp = tokio::time::timeout(READ_TIMEOUT, request.send()).await?.map_err(reqwest::Error::without_url)?;
     // A redirect here would be another resource or another destination:
     // never use it silently. The refresh path re-checks identity instead.
     if resp.url() != &target.url || resp.status().is_redirection() {
@@ -913,7 +917,7 @@ pub async fn download_opened(
         let mut b = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
-            .read_timeout(READ_TIMEOUT)
+            .read_timeout(if info.ranges && info.validator().is_some() { READ_TIMEOUT } else { STREAM_TIMEOUT })
             .tcp_nodelay(true)
             .pool_max_idle_per_host(64);
         if !opts.user_agent.is_empty() {
@@ -980,6 +984,12 @@ pub async fn download_opened(
         None => None,
     };
 
+    if opts.live.as_ref().is_some_and(|l| l.cancelled()) {
+        if !meta_path.exists() {
+            let _ = std::fs::remove_file(&part);
+        }
+        return Err(Paused.into());
+    }
     publish(&part, &final_path).context("couldn't rename the finished file")?;
     let _ = std::fs::remove_file(&meta_path);
     Ok(Outcome {
@@ -1239,8 +1249,15 @@ async fn segmented(
         let active = sh.active.load(SeqCst);
         peak = peak.max(active);
         if let Some(live) = &opts.live {
-            live.publish(Some(total), done, speed, active);
-            *live.segs.lock().unwrap() = sh.snapshot().iter().map(|s| [s.start, s.end, s.pos]).collect();
+            // Show buffered bytes immediately. Resume metadata and completion
+            // still use only the positions successfully written to disk.
+            let segments: Vec<_> = sh.snapshot().iter().map(|s| {
+                let shown = if s.busy { s.recv.clamp(s.pos, s.end) } else { s.pos };
+                [s.start, s.end, shown]
+            }).collect();
+            let received = segments.iter().map(|[start, _, pos]| pos - start).sum();
+            live.publish(Some(total), received, speed, active);
+            *live.segs.lock().unwrap() = segments;
             if live.cancelled() {
                 // Stop every connection, wait for them to write what they
                 // have, then save progress for a later resume.
@@ -1516,9 +1533,17 @@ async fn single_stream(
     let (mut shown, mut shown_at, mut speed) = (0u64, Instant::now(), 0f64);
     let mut written = Instant::now();
     loop {
-        let next = tokio::time::timeout(READ_TIMEOUT, stream.next())
+        if let Some(l) = &opts.live {
+            while l.hold.load(SeqCst) {
+                if l.cancelled() { return Err(Paused.into()); }
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                shown_at = Instant::now();
+                speed = 0.0;
+            }
+        }
+        let next = tokio::time::timeout(STREAM_TIMEOUT, stream.next())
             .await
-            .map_err(|_| anyhow!("no data for {}s", READ_TIMEOUT.as_secs()))?;
+            .map_err(|_| anyhow!("no data for {}s", STREAM_TIMEOUT.as_secs()))?;
         let end = match next {
             Some(chunk) => {
                 let chunk = chunk?;
@@ -1540,7 +1565,7 @@ async fn single_stream(
             written = Instant::now();
         }
         let secs = shown_at.elapsed().as_secs_f64();
-        if end || secs >= 0.25 {
+        if end || shown == 0 || secs >= 0.25 {
             let done = off + buf.len() as u64;
             if secs > 0.05 {
                 let now = (done - shown) as f64 / secs;
@@ -1603,6 +1628,7 @@ mod mirror_tests {
             last_modified: None,
             date: None,
             kept: true,
+            response: String::new(),
         };
         assert!(mirrors_allowed(&info("https://example.org/f.iso"), false));
         assert!(!mirrors_allowed(&info("https://example.org/f.iso"), true), "authenticated download");

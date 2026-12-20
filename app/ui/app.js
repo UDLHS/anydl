@@ -56,8 +56,8 @@ function statusCell(j){
     case 'queued': return '<span class="muted">Queued</span>';
     case 'later': return '<span class="muted">In queue (later)</span>';
   }
-  if(j.status==='running' && !j.size) return `<span class="muted">${esc(j.stage||'Starting…')}</span>`;
-  return `<div class="st"><span class="${j.status==='paused'?'paused':''}" style="width:34px">${p.toFixed(0)}%</span><div class="mini"><i style="width:${p}%;${j.status==='paused'?'background:var(--warn)':''}"></i></div></div>`;
+  if(!j.size) return `<span class="muted">${j.status==='paused'?'Paused':esc(j.stage||'Starting…')} · ${fmt(j.done)||'0 B'}</span>`;
+  return `<div class="st"><span class="${j.status==='paused'?'paused':''}" style="width:34px">${percent(p)}</span><div class="mini"><i style="width:${p}%;${j.status==='paused'?'background:var(--warn)':''}"></i></div></div>`;
 }
 function sideTree(){
   const c = f => jobs.filter(f).length;
@@ -110,15 +110,28 @@ async function refresh(){
 
 /* ---------- dialogs ---------- */
 function center(d){ const r=d.getBoundingClientRect(); d.style.left=Math.max(10,(innerWidth-r.width)/2)+'px'; d.style.top=Math.max(10,(innerHeight-r.height)/2.6)+'px'; }
-function show(id, modal=true){ const d=$(id); if(modal) $('#dim').classList.add('show'); d.classList.add('show'); center(d); return d; }
+function keepVisible(d){
+  const r=d.getBoundingClientRect();
+  d.style.left=Math.max(0,Math.min(r.left,innerWidth-r.width-10))+'px';
+  d.style.top=Math.max(0,Math.min(r.top,innerHeight-r.height-10))+'px';
+}
+function watchDialogSizes(){
+  addEventListener('resize',()=>{ closeMenus(); $$('.dlg.show').forEach(keepVisible); });
+  if(typeof ResizeObserver==='undefined') return;
+  const observer=new ResizeObserver(entries=>{
+    for(const {target} of entries) if(target.classList.contains('show')) keepVisible(target);
+  });
+  $$('.dlg').forEach(d=>observer.observe(d));
+}
+function show(id, modal=true){ closeMenus(); const d=$(id); if(modal) $('#dim').classList.add('show'); d.classList.add('show'); center(d); return d; }
 function hide(id){
   if(id==='#dInfo'){
     if(pending?.saving) return;
     const token=pending?.token;
     pending=null;
     if(toolsView?.body==='#infoBody') toolsView=null;
-    if(token!=null) call('dismiss_link',{token}).then(checkInbox).catch(saveError);
-    else queueMicrotask(checkInbox);
+    if(token!=null) call('dismiss_link',{token}).then(nextPrompt).catch(saveError);
+    else queueMicrotask(nextPrompt);
   }
   if(id==='#dMsg') $('#mBody').replaceChildren();
  $(id).classList.remove('show'); if(!$$('.dlg.show').some(d=>d.id!=='dProg')) $('#dim').classList.remove('show'); if(id==='#dProg') progId=null; }
@@ -131,53 +144,57 @@ $$('[data-close]').forEach(b=>b.onclick=()=>hide('#'+b.closest('.dlg').id));
 $('#dim').onclick=hideAll;
 $$('.dlg .dt').forEach(bar=>{
   bar.onmousedown=e=>{ if(e.target.closest('button')) return; const dl=bar.parentElement, r=dl.getBoundingClientRect(), ox=e.clientX-r.left, oy=e.clientY-r.top;
-    const mv=ev=>{dl.style.left=(ev.clientX-ox)+'px'; dl.style.top=Math.max(0,ev.clientY-oy)+'px';};
+    const mv=ev=>{dl.style.left=(ev.clientX-ox)+'px'; dl.style.top=Math.max(0,ev.clientY-oy)+'px';keepVisible(dl);};
     const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
     addEventListener('mousemove',mv); addEventListener('mouseup',up); };
 });
 function message(title, html){ $('#mTitle').textContent=title; $('#mBody').innerHTML=html; show('#dMsg'); }
 
 /* ---------- status window ---------- */
-function openProg(id){ progId=id; show('#dProg', false); renderProg(); }
+const percent = p => p>0 && p<1 ? '<1%' : Math.min(99,Math.floor(p))+'%';
+function openProg(id){ progId=id; renderProg(); if(progId!==null) show('#dProg', false); }
 function renderProg(){
   if(progId===null) return;
   const j = byId(progId); if(!j){ hide('#dProg'); return; }
   const p = j.size ? Math.min(100, j.done/j.size*100) : 0;
-  const unsized = j.status==='running' && !j.size;   // the server didn't say how big it is
-  $('#pTitle').textContent = `${unsized ? fmt(j.done)||'0 B' : (j.status==='done'?'100':p.toFixed(0))+'%'} ${j.name}`;
+  const unsized = j.status!=='done' && !j.size;   // the server didn't say how big it is
+  $('#pTitle').textContent = `${unsized ? fmt(j.done)||'0 B' : j.status==='done'?'100%':percent(p)} ${j.name}`;
   $('#pUrl').textContent = j.url;
-  $('#pStatus').textContent = {running:j.stage||'Receiving data…',done:'Complete',paused:'Paused',error:'Error: '+(j.error||''),queued:'Waiting for a free slot',later:'In queue (download later)'}[j.status];
-  $('#pSize').textContent = fmt(j.size) || (j.status==='running' && !j.done ? 'checking…' : 'the server didn\'t say');
-  $('#pDone').textContent = j.status==='done' ? fmt(j.size) : `${fmt(j.done)||'0 B'}${j.size?` (${p.toFixed(2)} %)`:''}`;
+  const paused = j.kind==='file' && !j.resumable && j.response ? 'Paused · If the connection closes, Resume starts over' : 'Paused';
+  $('#pStatus').textContent = {running:j.stage||'Receiving data…',done:'Complete',paused,error:'Error: '+(j.error||''),queued:'Waiting for a free slot',later:'In queue (download later)'}[j.status];
+  $('#pSize').textContent = fmt(j.size) || (j.status==='done' ? '0 B' : j.response ? 'No total in the response headers' : 'Waiting for size');
+  $('#pDone').textContent = j.status==='done' ? fmt(j.size)||'0 B' : `${fmt(j.done)||'0 B'}${j.size?` (${Math.min(99.99,p).toFixed(2)} %)`:''}`;
   const tor = j.kind==='torrent';
   $('#pRate').textContent = j.status==='running' && j.speed ? `${fmt(j.speed)}/s  ·  ${j.conns} ${tor?'peer':'connection'}${j.conns===1?'':'s'}` : '';
   $('#pSegLabel').textContent = tor ? 'Files and how much of each has arrived' : 'Start positions and download progress by connections';
   $('#pEta').textContent = j.status==='running' && j.speed && j.size ? eta((j.size-j.done)/j.speed) : '';
-  $('#pResume').innerHTML = j.kind==='file' ? (j.resumable?'<span class="done">Yes</span>':['running','queued'].includes(j.status) && !j.done?'checking…':'<span class="paused">No (server doesn\'t allow it)</span>') : '<span class="done">Yes</span>';
+  $('#pResume').textContent = j.kind!=='file' || j.resumable ? 'Yes' : j.resume_reason || (['running','queued'].includes(j.status)?'Checking…':'Unavailable');
+  $('#pHeaders').textContent = j.response || '';
+  $('#pHeaders').hidden = !j.response;
   $('#pPath').textContent = j.path || j.dir;
-  $('#pBar').style.width = (j.status==='done'||unsized?100:p)+'%';
-  $('#pBar').classList.toggle('moving', unsized);
+  $('#pBar').style.width = (j.status==='done' ? 100 : unsized ? (j.status==='running' ? 100 : 0) : p)+'%';
+  $('#pBar').classList.toggle('moving', unsized && j.status==='running');
   $('#pCancel').style.display = j.status==='done' ? 'none' : '';
-  $('#pPause').textContent = j.status==='running'||j.status==='queued' ? 'Pause' : 'Resume';
-  $('#pPause').style.display = j.status==='done' ? 'none' : '';
+  $('#pPause').disabled = !['running','queued'].includes(j.status);
+  $('#pContinue').disabled = !['paused','later','error'].includes(j.status);
+  $('#pPause').style.display = $('#pContinue').style.display = j.status==='done' ? 'none' : '';
   $('#pOpen').style.display = $('#pFolder').style.display = j.status==='done' ? '' : 'none';
   const segs = j.segs || [], total = j.size || 1;
   $('#pSegs').innerHTML = (unsized && !tor ? [] : segs).map(([a,b,pos])=>`<i style="left:${a/total*100}%;width:${(pos-a)/total*100}%"></i><b style="left:${a/total*100}%"></b>`).join('')
     || (j.status==='done' ? '<i style="left:0;width:100%"></i>' : '');
-  $('#pConn').innerHTML = segs.map(([a,b,pos],i)=>`<tr><td>${i+1}</td><td>${fmt(pos-a)||'0 B'}${tor?` of ${fmt(b-a)||'0 B'}`:''}</td><td>${b && pos>=b?'Finished':j.status==='running'?(tor?'Downloading…':'Receiving data…'):'Idle'}</td></tr>`).join('');
+  $('#pConn').innerHTML = segs.map(([a,b,pos],i)=>`<tr><td>${i+1}</td><td>${fmt(pos-a)||'0 B'}${tor?` of ${fmt(b-a)||'0 B'}`:''}</td><td>${b && pos>=b?'Part received':j.status==='running'?(tor?'Downloading…':'Receiving data…'):'Idle'}</td></tr>`).join('');
   const h = hist[j.id] || [], mx = Math.max(1,...h);
   $('#pGraph').innerHTML = h.length>1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke" points="${h.map((v,i)=>`${i*400/79},${44-v/mx*40}`).join(' ')}"/>` : '';
   $('#details').style.display = detailsOpen ? 'block' : 'none';
   $('#pDetails').textContent = detailsOpen ? '<< Hide details' : 'Show details >>';
 }
 $('#pDetails').onclick=()=>{detailsOpen=!detailsOpen; renderProg();};
-const noResume = j => j.kind==='file' && j.status==='running' && !j.resumable && j.done>0;
 $('#pCancel').onclick=async()=>{ const j=byId(progId); if(!j) return;
   if(j.done>10*1048576 && !confirm(`Cancel "${j.name}"? The ${fmt(j.done)} downloaded so far will be deleted.`)) return;
   hide('#dProg'); await call('remove',{ids:[j.id], deleteFiles:false}); refresh(); };
+$('#pContinue').onclick=()=>call('resume',{ids:[progId]}).then(refresh);
 $('#pPause').onclick=async()=>{ const j=byId(progId); if(!j) return;
-  if(noResume(j) && !confirm('This server can\'t continue a paused download: it would start again from the beginning. Pause anyway?')) return;
-  await call(['running','queued'].includes(j.status)?'pause':'resume',{ids:[j.id]}); refresh(); };
+  await call('pause',{ids:[j.id]}); refresh(); };
 $('#pOpen').onclick=()=>call('open_file',{id:progId});
 $('#pFolder').onclick=()=>call('open_folder',{id:progId});
 
@@ -192,9 +209,34 @@ $('#pasteBox').onkeydown=e=>{ if(e.key==='Enter') $('#pasteGo').click(); };
 
 function links(text){ return [...new Set((text.match(/(https?:\/\/|magnet:\?)[^\s"'<>]+/gi)||[]).map(u=>u.replace(/[),.;!\]}]+$/,'')))]; }
 
+// Player hints only populate the dialog. The downloader resolves current
+// stream URLs under the approved session when Start is pressed.
+async function playerHint(url, ext){
+  const v = ext?.video;
+  if(ext?.kind!=='video' || !v || !/^[\w-]{11}$/.test(v.id) ||
+     url!=='https://www.youtube.com/watch?v='+v.id || !Array.isArray(v.qualities)) return null;
+  const qualities = v.qualities.filter(q=>Number.isInteger(q.height) && q.height>=72 && q.height<=8640).slice(0,16);
+  if(!['mp3','m4a','best'].includes(v.selected) && !qualities.some(q=>'v'+q.height===v.selected)) return null;
+  const needs = (await toolList()).filter(t=>['yt-dlp','ffmpeg','deno'].includes(t.id) && !t.installed).map(t=>t.id);
+  if(needs.length) return {kind:'tools',needs};
+  const title = (ext.title || v.id).slice(0,180);
+  const name = title.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim().replace(/[. ]+$/,'') || v.id;
+  return {kind:'media',url,site:'YouTube',title,filename:name+'.mp4',category:'Video',
+    qualities,selected:v.selected,audio_size:v.audio_size,estimate:true};
+}
+
+const nextLinks = [];
+function nextPrompt(){
+  if(pending) return;
+  if(nextLinks.length) openInfo(...nextLinks.shift());
+  else checkInbox();
+}
 async function openInfo(url, ext, withoutTools=false){
   if(pending?.saving) return;
-  const list = ext?.token!=null ? [url] : links(url); if(list.length>1){ return addMany(list); }
+  if(pending && pending.ext!==ext){ nextLinks.push([url,ext]); return; }
+  const list = ext ? [url] : links(url);
+  for(const u of list.slice(1)) nextLinks.push([u]);
+  if(progId!==null) hide('#dProg');
   url = list[0] || url;
   pending = { url, token: ext?.token ?? null, info: null, ext };
   $('#infoBody').innerHTML = `<div class="loading"><div class="spin"></div>Getting link info…</div><div class="row"><label>URL</label><div class="v muted">${esc(url)}</div></div>`;
@@ -202,17 +244,13 @@ async function openInfo(url, ext, withoutTools=false){
   show('#dInfo');
   const myDialog = pending;
   // Chrome had already started this download: its name and size are known.
-  const known = ext?.kind==='download' && ext.filename ? await call('browser_file', { url, filename: ext.filename, size: ext.size ?? null }).catch(()=>null) : null;
+  const known = ext?.kind==='video' ? (withoutTools ? null : await playerHint(url,ext).catch(()=>null)) : await call('browser_file', { url, filename: ext?.filename || null, size: ext?.size ?? null }).catch(()=>null);
+  if(pending!==myDialog) return;
   let info = known ? { ...known, fromBrowser: true } : await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools }).catch(e=>({kind:'error', error:String(e)}));
   if(pending!==myDialog) return;   // dialog was closed or reused
   pending.info = info;
   drawInfo();
-}
-async function addMany(list){
-  hideAll();
-  for(const u of list) await call('add_download', { req: { url:u, auto:true, start:true } });
-  toast(`Added ${list.length} links`, 'Each one is checked and downloaded in the queue.', 'ok');
-  refresh();
+  center($('#dInfo'));
 }
 
 /* ---------- media tools ---------- */
@@ -284,11 +322,12 @@ $('#oToolsOpen').onclick = openTools;
 
 function qualityChips(info){
   const pick = settings.default_quality || 0;
-  const qs = info.qualities.slice(0,7);
-  let chosen = qs.find(q=>q.height<=pick && pick) || qs[0];
+  const qs = info.qualities.slice(0,16);
+  const choice = info.selected || (qs.length ? 'v'+(qs.find(q=>q.height<=pick && pick) || qs[0]).height : 'mp3');
   const chip = (val,label,size,on)=>`<span class="chip ${on?'on':''}" data-q="${val}">${label}${size?`<small>${fmt(size)}</small>`:''}</span>`;
-  return (qs.map(q=>chip('v'+q.height, q.height>=2160?'4K':q.height+'p', q.size, q===chosen)).join('')) +
-    chip('mp3','MP3',info.audio_size,!qs.length) + chip('m4a','M4A',info.audio_size,false);
+  return (!qs.length && info.estimate ? chip('best','Best available',null,choice==='best') : '') +
+    qs.map(q=>chip('v'+q.height, q.height+'p', q.size, choice==='v'+q.height)).join('') +
+    chip('mp3','MP3',null,choice==='mp3') + chip('m4a','M4A',info.audio_size,choice==='m4a');
 }
 function drawInfo(){
   const info = pending.info, ext = pending.ext;
@@ -322,7 +361,7 @@ function drawInfo(){
     extra = (info.kind==='files' ? `<div class="row"><label>Files</label><label class="check"><input type="checkbox" id="allItems"> All</label><span class="muted">pick the ones you want</span></div>` : '') +
       `<div class="picklist" id="items">${info.files.slice(0,300).map((f,i)=>`<label><input type="checkbox" ${info.kind==='images'||info.files.length<=3?'checked':''} data-i="${i}"><span>${esc(f.name)}</span><small>${esc(f.category)}</small></label>`).join('')}</div>`;
   } else {
-    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)}${info.fromBrowser?'':' · '+(info.resumable?'resume supported':'no resume (server doesn\'t allow it)')}</div></div></div>`;
+    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)}${info.fromBrowser?'':' · '+(info.resumable?'resume supported':'safe resume unavailable')}</div></div></div>`;
   }
   const single = info.kind==='file' || info.kind==='media';
   const sized = single || info.kind==='torrent';
@@ -331,16 +370,16 @@ function drawInfo(){
     <div class="row"><label>Category</label>${catSel}</div>
     <div class="row"><label>${single?'Save As':'Save to'}</label><input class="inp" id="infoPath" spellcheck="false"><button class="btn" id="infoBrowse">…</button></div>
     <div class="row"><label>Description</label><input class="inp" id="infoDesc" placeholder="optional"></div>
-    ${sized?`<div class="row"><label>Size</label><div class="v" id="infoSize">${fmt(info.size)||'unknown'}</div></div>`:''}
+    ${sized?`<div class="row"><label>Size</label><div class="v" id="infoSize">${fmt(info.size)||(info.fromBrowser?'Checked when the transfer starts':'No total supplied')}</div></div>`:''}
     ${extra}${offerTools(info)}`;
   bindOffer(info);
   $$('#qual .chip').forEach(c=>c.onclick=()=>{ $$('#qual .chip').forEach(x=>x.classList.remove('on')); c.classList.add('on'); onQuality(); });
   $('#infoCat').onchange = updatePath;
-  $('#infoBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=>null); if(d){ pending.dirOverride=d; updatePath(); } };
+  $('#infoBrowse').onclick = async()=>{ const dialog=pending, d = await call('pick_folder').catch(()=>null); if(d && pending===dialog){ pending.dirOverride=d; updatePath(); } };
   const all = $('#allItems'); if(all) all.onchange=()=>{ $$('#items input').forEach(i=>i.checked=all.checked); pickedSize(); };
   if(info.kind==='torrent') $$('#items input').forEach(i=>i.onchange=pickedSize);
   if(info.kind==='playlist'){ $$('#items input').forEach(i=>i.onchange=pickedCount); pickedCount(); }
-  if(ext?.filename && single && info.kind==='file') pending.nameOverride = ext.filename;
+  if(ext?.filename && single && info.kind==='file') pending.nameOverride = info.filename;
   onQuality();
 }
 // 1:02:03 / 4:05
@@ -374,31 +413,52 @@ function onQuality(){
     const isAudio = q==='mp3'||q==='m4a';
     $('#infoCat').value = isAudio ? 'Music' : 'Video';
     const qq = info.qualities.find(x=>'v'+x.height===q);
-    if($('#infoSize')) $('#infoSize').textContent = fmt(isAudio ? info.audio_size : qq?.size) || 'unknown';
+    const size = isAudio ? (q==='mp3' ? null : info.audio_size) : qq?.size;
+    if($('#infoSize')) $('#infoSize').textContent = size ? 'About '+fmt(size) : 'Checked when the transfer starts';
   } else if(q && info.kind==='playlist'){ $('#infoCat').value = (q==='mp3'||q==='m4a') ? 'Music' : 'Video'; }
   updatePath();
+}
+function splitPath(path){
+  const i=Math.max(path.lastIndexOf('\\'),path.lastIndexOf('/'));
+  return [path.slice(0,i+1),path.slice(i+1)];
 }
 async function updatePath(){
   const dialog=pending;
   const info = pending.info, cat = $('#infoCat').value;
+  const seq = dialog.pathSeq = (dialog.pathSeq||0)+1;
   const dir = pending.dirOverride || await call('dir_for',{category:cat});
-  if(dialog!==pending) return;
+  if(dialog!==pending || seq!==dialog.pathSeq) return;
   const q = chosenQuality();
   let name = pending.nameOverride || info.filename || '';
   if(info.kind==='media'){ const base = name.replace(/\.[^.]+$/,''); name = base + (q==='mp3'?'.mp3':q==='m4a'?'.m4a':'.mp4'); }
   const sep = dir.includes('\\') ? '\\' : '/';
-  $('#infoPath').value = (info.kind==='file'||info.kind==='media') ? dir.replace(/[\\/]$/,'') + sep + name
-    : dir.replace(/[\\/]$/,'') + ((info.kind==='playlist' || (info.kind==='torrent' && info.torrent_files.length>1)) ? sep + info.title.replace(/[<>:"/\\|?*]/g,'_') : '');
+  const folder = dir.replace(/[\\/]$/,'');
+  const input = $('#infoPath');
+  input.value = (info.kind==='file'||info.kind==='media') ? folder + sep + name
+    : folder + ((info.kind==='playlist' || (info.kind==='torrent' && info.torrent_files.length>1)) ? sep + info.title.replace(/[<>:"/\\|?*]/g,'_') : '');
+  dialog.folder=folder;
+  input.oninput=()=>{
+    if(dialog!==pending) return;
+    dialog.pathSeq++;
+    if(info.kind==='file'||info.kind==='media'){
+      const [parent,filename]=splitPath(input.value);
+      if(parent.replace(/[\\/]$/,'')!==dialog.folder) dialog.dirOverride=parent;
+      dialog.nameOverride=filename;
+    } else dialog.dirOverride=input.value;
+  };
 }
 async function addFromInfo(start){
   const info = pending.info; if(!info || info.kind==='error') return;
   const q = chosenQuality(), path = $('#infoPath').value.trim(), cat = $('#infoCat').value, desc = $('#infoDesc').value;
-  const quality = q && q.startsWith('v') ? +q.slice(1) : null, audio = q==='mp3'||q==='m4a' ? q : null;
-  const splitPath = p => { const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/')); return [p.slice(0,i), p.slice(i+1)]; };
+  const quality = q && q.startsWith('v') ? +q.slice(1) : q==='best' ? 8640 : null, audio = q==='mp3'||q==='m4a' ? q : null;
+  let ids;
+  if(!path) throw Error('Choose a destination first.');
   const base = { token: pending.token, category: cat, start, description: desc, site: info.site, quality, audio };
   if(info.kind==='file' || info.kind==='media'){
     const [dir, name] = splitPath(path);
-    await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: !!info.resumable } });
+    if(!dir || !name || /[<>:"|?*\x00-\x1f]|[. ]$/.test(name) || !/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(dir))
+      throw Error('Enter a full folder path and a valid filename.');
+    ids = await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: !!info.resumable } });
   } else if(info.kind==='playlist'){
     const picked = $$('#items input:checked').map(i=>info.entries[+i.dataset.i]);
     for(const e of picked) await call('add_download', { req: { ...base, url: e.url, kind: 'media', name: e.title.replace(/[<>:"/\\|?*]/g,'_') + (audio?'.'+audio:'.mp4'), dir: path } });
@@ -407,7 +467,7 @@ async function addFromInfo(start){
     // A multi-file torrent makes its own folder: pass the folder above it.
     let dir = path; const folder = info.title.replace(/[<>:"/\\|?*]/g,'_');
     if(info.torrent_files.length>1 && (dir.endsWith('\\'+folder) || dir.endsWith('/'+folder))) dir = dir.slice(0, -folder.length-1);
-    await call('add_download', { req: { ...base, url: info.url, kind: 'torrent', name: info.title, dir, size, resumable: true, files, source: info.source } });
+    ids = await call('add_download', { req: { ...base, url: info.url, kind: 'torrent', name: info.title, dir, size, resumable: true, files, source: info.source } });
   } else if(info.kind==='images'){
     await call('add_download', { req: { ...base, url: info.url, kind: 'images', name: info.title, dir: path } });
   } else if(info.kind==='files'){
@@ -419,7 +479,8 @@ async function addFromInfo(start){
   }
   pending.saving=false;
   hide('#dInfo'); await refresh();
-  if(start && (info.kind==='file'||info.kind==='media'||info.kind==='torrent')){ const j = jobs[0]; if(j) { selected=new Set([j.id]); openProg(j.id); } }
+  const id=Array.isArray(ids) ? ids[0] : ids;
+  if(start && id!=null && !pending && byId(id)){ selected=new Set([id]); openProg(id); }
 }
 async function submitInfo(start){
   const dialog=pending;
@@ -559,7 +620,7 @@ async function act(a){
     case 'quit': return call('quit');
     case 'ext': {
       const code=await call('pairing_code');
-      return message('Browser extension', `Load the <b>extension</b> folder using Load unpacked in Chrome or Edge. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
+      return message('Browser extension', `Load <b>%LOCALAPPDATA%\\anydl\\extension</b> with Load unpacked in Chrome or Edge. Check that Loaded from points to that folder. After an update, verify that the popup shows the same version as the app. Open the extension popup and choose <b>Pair with desktop app</b>.<br><br>Copy this private code into the popup. Keep it secret.<br><input readonly style="width:100%" value="${esc(code)}" id="pairCode">`);
     }
     case 'about': return call('app_version').catch(()=>'').then(v=>message('About anydl', `<b>anydl</b> ${esc(String(v))} — a free, open-source download manager.<br>Video, audio and galleries use yt-dlp, FFmpeg, Deno and gallery-dl, separate programs you can install in Options → Media tools.<br>License texts are in the <b>licenses</b> folder where anydl is installed.`));
   }
@@ -571,14 +632,33 @@ $$('[data-act]').forEach(el=>el.addEventListener('click', ()=>act(el.dataset.act
 function closeMenus(){ $$('#menu>div').forEach(m=>m.classList.remove('open')); $('#ctx').style.display='none'; }
 $$('#menu>div>span').forEach(s=>s.onclick=e=>{ const m=s.parentElement, was=m.classList.contains('open'); closeMenus(); if(!was) m.classList.add('open'); e.stopPropagation(); });
 $$('#menu>div>span').forEach(s=>s.onmouseenter=()=>{ if($$('#menu>div.open').length){ closeMenus(); s.parentElement.classList.add('open'); } });
-document.addEventListener('click', e=>{ if(!e.target.closest('#menu')) closeMenus(); });
-function showCtx(x,y){ const c=$('#ctx'); c.style.display='block'; c.style.left=Math.min(x, innerWidth-200)+'px'; c.style.top=Math.min(y, innerHeight-c.offsetHeight-6)+'px'; }
+// Selecting a row replaces it on mousedown, so its click may never fire.
+// Dismiss first, without consuming the press intended for the next row.
+document.addEventListener('pointerdown', e=>{
+  if(e.target.closest('#ctx')) return;
+  if(e.target.closest('#menu')) $('#ctx').style.display='none';
+  else closeMenus();
+},true);
+addEventListener('blur',closeMenus);
+$('#scroll').onscroll=closeMenus;
+function showCtx(x,y){
+  closeMenus();
+  const c=$('#ctx');
+  c.style.display='block';
+  c.style.left=Math.max(0,Math.min(x,innerWidth-c.offsetWidth-6))+'px';
+  c.style.top=Math.max(0,Math.min(y,innerHeight-c.offsetHeight-6))+'px';
+}
 
 /* keyboard */
 document.addEventListener('keydown', e=>{
   const typing = e.target.matches('input,select,textarea');
-  if(e.key==='Escape'){ closeMenus(); const open=$$('.dlg.show'); if(open.length) hide('#'+open[open.length-1].id); }
-  if(typing) return;
+  if(e.key==='Escape'){
+    if($('#ctx').style.display==='block' || $('#menu>div.open')){ closeMenus(); return; }
+    const open=$$('.dlg.show');
+    if(open.length) hide('#'+open[open.length-1].id);
+    return;
+  }
+  if(typing || pending) return;
   if(e.ctrlKey && e.key.toLowerCase()==='n'){ e.preventDefault(); act('add'); }
   if(e.ctrlKey && e.key.toLowerCase()==='o'){ e.preventDefault(); act('torrent'); }
   if(e.ctrlKey && e.key.toLowerCase()==='g'){ e.preventDefault(); act('grab'); }
@@ -649,19 +729,29 @@ on('tauri://drag-drop', ev=>{ const p = (ev.paths||[]).find(x=>/\.torrent$/i.tes
 on('ytdlp-updated', v=>toast('yt-dlp updated', `Now on ${v}, so video sites keep working.`, 'ok', [], 6000));
 on('clipboard-link', ev=>toast('Link copied', ev.url, '', [['Download', ()=>openInfo(ev.url), true]], 10000));
 let checkingInbox=false;
+// A second request may wait behind an open dialog for several minutes.
+// Keep it eligible for automatic display for this entire session.
+const inboxSince = Date.now()-60000;
 function saveError(e){message('Could not save',esc(String(e)))}
 on('save-error',saveError);
 // Load problems are kept until the window asks, so none is missed.
 async function startupWarnings(){ try { const w=await call('startup_warnings'); if(w && w.length) message('Your files were checked',w.map(x=>esc(String(x))).join('<br><br>')); } catch(e){} }
-async function checkInbox(){
+async function checkInbox(review=false){
   if(!T || checkingInbox || pending || $$('.dlg.show').some(d=>d.id!=='dProg')) return;
   checkingInbox=true;
   try {
-    const [ev]=await call('browser_inbox');
+    const inbox=await call('browser_inbox');
+    $('#inbox').hidden = !inbox.length;
+    $('#inbox').textContent = 'Browser requests ('+inbox.length+')';
+    // Recover old prompts without hiding a current transfer or repeatedly
+    // opening a signed URL in the background after an app update.
+    const ev=review===true ? inbox.at(-1) : inbox.find(e=>e.sent*1000>=inboxSince);
     if(ev && !pending && !$$('.dlg.show').some(d=>d.id!=='dProg')) await openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url,ev);
   } catch(e){saveError(e)} finally {checkingInbox=false}
 }
-on('inbox-changed',checkInbox);
+$('#inbox').onclick=()=>checkInbox(true);
+on('inbox-changed',()=>checkInbox());
+on('extension-outdated',()=>toast('Old browser extension detected','Reload anydl in chrome://extensions. Use the extension folder next to the installed anydl.exe.', 'bad', [],20000));
 on('external-link', ev=>{
   // From the browser extension: straight to Download File Info.
   openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url, ev);
@@ -694,7 +784,8 @@ async function firstStart(){
   const first = await call('startup_link').catch(()=>null);
   if(first) openInfo(first);
   if(T){checkInbox();setInterval(checkInbox,5000)}
-})();
+  watchDialogSizes();
+})().catch(error=>message('Could not finish opening anydl',esc(String(error))));
 
 /* ---------- fake backend for checking the UI in a browser ---------- */
 function mock(cmd, a){

@@ -258,6 +258,7 @@ async fn run() -> Result<()> {
             ..Default::default()
         },
         mo: media::MediaOpts {
+            output_name: None,
             quality: cli.quality.filter(|&q| q != u32::MAX),
             audio: cli.audio.clone(),
             cookies_from_browser: cli.cookies_from_browser.clone(),

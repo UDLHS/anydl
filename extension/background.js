@@ -1,6 +1,7 @@
 'use strict';
 // anydl browser extension: sends links to the anydl app running on this PC.
 const APP = 'http://127.0.0.1:47321';
+const version = chrome.runtime.getManifest().version;
 const MEDIA_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|m4v|mp3|m4a|aac|ogg|opus|flac)(\?|#|$)/i;
 const SKIP_RE = /\.(m4s|ts|aac)(\?|#|$)|[?&](range|bytestart)=|\/seg-|\/chunk-|segment/i;
 
@@ -41,7 +42,12 @@ async function exchange(route, payload, ms = 5000) {
   const reply = Uint8Array.from(await response.json());
   const proof = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:reply.slice(0,12),
     additionalData:enc.encode('receipt')},key,reply.slice(12)));
-  if(proof.length!==12 || !proof.every((v,i)=>v===iv[i])) throw new Error('Invalid receipt');
+  const data = ['watch','version'].includes(route);
+  if((data ? proof.length<=12 : proof.length!==12) || !iv.every((v,i)=>v===proof[i])) throw new Error('Invalid receipt');
+  // Same 52-bit inbox key as bridge::accept. Only a verified receipt
+  // permits Chrome to give up its copy.
+  if (route === 'add') return iv.slice(0,6).reduce((n,b)=>256*n+b,0)*16 + (iv[6]>>>4);
+  return new TextDecoder().decode(proof.slice(12));
 }
 async function appRunning(ms) {
   try { await exchange('ping',{},ms); return true; } catch { return false; }
@@ -61,19 +67,19 @@ async function cookiesFor(...urls) {
 }
 
 /** Send a link to anydl. Returns {ok} or {error}. */
-async function send({ url, pageUrl, referer, title, filename, size, kind, tabId }) {
+async function send({ url, pageUrl, referer, title, filename, size, kind, tabId, video }) {
   const body = {
-    url, pageUrl, referer: referer || pageUrl, title, filename, size, kind,
+    url, pageUrl, referer: referer || pageUrl, title, filename, size, kind, video, version,
     // Some sites end a session that shows up under another browser name.
     userAgent: navigator.userAgent,
     sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
     // On unless turned off in the popup: signed in here means signed in there.
-    cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, pageUrl),
+    cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, kind==='download' ? null : pageUrl),
   };
   try {
-    await exchange('add',body);
+    const token = await exchange('add',body);
     flash('✓', '#2e9e4f');
-    return { ok: true };
+    return { ok: true, token };
   } catch {
     flash('!', '#d64545');
     return { error: 'anydl isn\'t running. Start the anydl app, then try again.' };
@@ -89,7 +95,7 @@ function flash(text, color) {
 /* ---- the Download button on videos ---- */
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'video') {
-    send({ url: msg.src || msg.pageUrl, pageUrl: msg.pageUrl, title: msg.title, kind: 'video', tabId: sender.tab?.id }).then(reply);
+    send({ url: msg.src || msg.pageUrl, pageUrl: msg.pageUrl, title: msg.title, video: msg.video, kind: 'video', tabId: sender.tab?.id }).then(reply);
     return true;
   }
   if (msg.type === 'magnet') {
@@ -104,7 +110,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === 'settings') { settings().then(reply); return true; }
-  if (msg.type === 'status') { appRunning().then(ok => reply({ ok })); return true; }
+  if (msg.type === 'status') {
+    exchange('version',{}).then(desktop => reply({ok:desktop===version,desktop,version}))
+      .catch(async () => reply({ok:false,desktop:await appRunning() ? 'older' : null,version}));
+    return true;
+  }
 });
 
 /* ---- right-click menu ---- */
@@ -128,25 +138,95 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 /* ---- take over browser downloads ---- */
-// Chrome waits here before it picks a name or shows "Save As", so a download
-// that anydl takes never opens Chrome's own window.
+// DownloadItem lacks the request method. Keep a short-lived, bounded record
+// of non-GETs only. Never request form data or save it to disk.
+const nonGet = new Map();
+chrome.webRequest.onBeforeRequest.addListener(({method,url}) => {
+  if (method === 'GET' || method === 'HEAD' || url.startsWith(APP+'/')) return;
+  nonGet.delete(url);
+  nonGet.set(url,Date.now());
+  while (nonGet.size > 256) nonGet.delete(nonGet.keys().next().value);
+}, {urls:['http://*/*','https://*/*']});
+const formRequest = url => Date.now() - nonGet.get(url?.split('#')[0]) < 120000;
+
+let active = 0;
+async function checkUpdate() {
+  try {
+    const disk = await (await fetch(chrome.runtime.getURL('manifest.json'),{cache:'no-store'})).json();
+    if (!active && disk.version !== version && disk.version === await exchange('version',{})) {
+      if (!active) chrome.runtime.reload();
+    }
+  } catch { /* offline or not paired */ }
+}
+chrome.runtime.onStartup.addListener(checkUpdate);
+
+// Chrome holds filename determination for a limited time. Release it on
+// refusal, a bad receipt, slow startup, or a failed desktop connection.
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  takeOver(item).catch(() => {}).finally(() => { try { suggest(); } catch { /* already cancelled */ } });
+  active++;
+  takeOver(item).catch(() => {}).finally(() => {
+    try { suggest(); } catch { /* already cancelled */ }
+    if (!--active) checkUpdate();
+  });
   return true;
 });
+
+const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+async function monitor(token,url) {
+  // While the service worker is alive, an explicit late failure can restart
+  // an ordinary GET in Chrome. Never retry on a user pause/cancel or lost IPC.
+  for (;;) {
+    await delay(2500);
+    const state = await exchange('watch',{token});
+    if (state === 'failed') {
+      await chrome.downloads.download({url,conflictAction:'uniquify'});
+      return;
+    }
+    if (!['confirming','waiting','receiving'].includes(state)) return;
+  }
+}
+
 async function takeOver(item) {
-  const s = await settings();
+  const deadline = Date.now()+9000;
   const url = item.finalUrl || item.url;
-  if (!s.takeOver || !/^https?:/.test(url) || item.state !== 'in_progress' || item.paused) return;
-  // anydl answers at once when it runs; Windows needs seconds to say it doesn't.
-  if (!(await appRunning(800))) return;
-  const filename = (item.filename || '').split(/[\\/]/).pop() || undefined;
-  const size = [item.fileSize, item.totalBytes].find(n => n > 0);
-  // Leave Chrome running until the desktop has durably stored the request.
-  const result = await send({ url, pageUrl: item.referrer, referer: item.referrer, filename, size, kind: 'download' });
-  if (!result.ok) return;
+  if (!/^https?:/.test(url) || item.state !== 'in_progress' || item.paused ||
+      item.byExtensionId === chrome.runtime.id || formRequest(item.url) || formRequest(url) ||
+      (item.danger && item.danger !== 'safe') || !(await settings()).takeOver) return;
+  const filename = (item.filename || '').split(/[\\/]/).pop();
+  if (!filename || /\.(torrent|m3u8|mpd|html?)$/i.test(filename)) return;
+  if (!/^[a-f0-9]{64}$/.test((await chrome.storage.local.get('pairing')).pairing || '')) return;
+  const size = [item.fileSize, item.totalBytes].find(n => n > 0 && Number.isSafeInteger(n));
+  let owned = false, paused = false;
   try {
-    const [latest] = await chrome.downloads.search({ id: item.id });
-    if (latest?.state === 'in_progress' && !latest.paused) await chrome.downloads.cancel(item.id);
-  } catch { /* keep the browser copy and history intact */ }
+    const result = await send({url,pageUrl:item.referrer,referer:item.referrer,filename,size,kind:'download'});
+    if (!result.ok) {
+      exchange('version',{}).then(desktop=>{
+        if (desktop!==version) {
+          chrome.action.setTitle({title:'anydl version mismatch. Load the extension folder next to the installed anydl.exe.'});
+          chrome.action.setBadgeText({text:'UP'});
+        }
+      }).catch(()=>{});
+      return;
+    }
+    const {token} = result;
+    // Keep the original available for early failures. Filename determination
+    // has a deadline but the user's confirmation must never have one.
+    try { await chrome.downloads.pause(item.id); paused = true; } catch { /* cannot pause */ }
+    let state = 'confirming';
+    while (Date.now() < deadline) {
+      try {
+        state = await exchange('watch',{token},Math.min(1500,Math.max(1,deadline-Date.now())));
+      } catch { break; } // the encrypted inbox already owns the request
+      if (state === 'failed') return;
+      if (!['confirming','waiting'].includes(state)) break;
+      await delay(state === 'confirming' ? 400 : 150);
+    }
+    const [latest] = await chrome.downloads.search({id:item.id});
+    if (latest?.state !== 'in_progress' || (latest.paused && !paused)) return;
+    await chrome.downloads.cancel(item.id);
+    owned = true;
+    if (['confirming','waiting','receiving'].includes(state)) monitor(token,url).catch(()=>{});
+  } finally {
+    if (!owned && paused) await chrome.downloads.resume(item.id).catch(()=>{});
+  }
 }

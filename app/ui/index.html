@@ -62,7 +62,7 @@
       </table>
       <div class="empty" id="empty" style="display:none"><b>No downloads here yet</b><br>Paste any link into the box above, press Ctrl+V anywhere,<br>or use the Download button on videos in your browser.</div>
     </div>
-    <div class="status"><span>Downloads: <b id="sCount">0</b></span><span>Active: <b id="sActive">0</b></span><span>Total speed: <b id="sSpeed">0 B/s</b></span><span style="margin-left:auto" id="sTools"></span><span>Clipboard watcher: <b id="sClip">on</b></span></div>
+    <div class="status"><span>Downloads: <b id="sCount">0</b></span><span>Active: <b id="sActive">0</b></span><span>Total speed: <b id="sSpeed">0 B/s</b></span><button id="inbox" hidden></button><span style="margin-left:auto" id="sTools"></span><span>Clipboard watcher: <b id="sClip">on</b></span></div>
   </div>
 </div>
 
@@ -99,7 +99,7 @@
 </div>
 
 <!-- Download status -->
-<div class="dlg" id="dProg" style="width:540px">
+<div class="dlg" id="dProg" style="width:min(618px,96vw)">
   <div class="dt"><span id="pTitle"></span><span class="sp"></span><button class="x" data-close>✕</button></div>
   <div class="tabs"><span class="on">Download status</span></div>
   <div class="bd">
@@ -113,13 +113,14 @@
     <div class="row"><label>Save to</label><div class="v" id="pPath"></div></div>
     <div class="big"><i id="pBar"></i></div>
     <div id="details">
+      <div class="muted" id="pHeaders" hidden></div>
       <div class="muted" id="pSegLabel" style="font-size:12px;margin:2px 0 4px">Start positions and download progress by connections</div>
       <div class="segs" id="pSegs"></div>
       <svg class="graph" id="pGraph" viewBox="0 0 400 46" preserveAspectRatio="none" style="margin-top:8px"></svg>
       <div class="conn" style="margin-top:8px"><table><thead><tr><th style="width:44px">N.</th><th style="width:150px">Downloaded</th><th id="pConnInfo">Info</th></tr></thead><tbody id="pConn"></tbody></table></div>
     </div>
   </div>
-  <div class="btns"><button class="btn" id="pDetails">&lt;&lt; Hide details</button><span style="flex:1"></span><button class="btn" id="pOpen" style="display:none">Open</button><button class="btn" id="pFolder" style="display:none">Open folder</button><button class="btn" id="pCancel">Cancel download</button><button class="btn" id="pPause">Pause</button><button class="btn" data-close>Close</button></div>
+  <div class="btns"><button class="btn" id="pDetails">&lt;&lt; Hide details</button><span style="flex:1"></span><button class="btn" id="pOpen" style="display:none">Open</button><button class="btn" id="pFolder" style="display:none">Open folder</button><button class="btn" id="pCancel">Cancel download</button><button class="btn" id="pPause">Pause</button><button class="btn" id="pContinue">Resume</button><button class="btn" data-close>Close</button></div>
 </div>
 
 <!-- Site Grabber -->

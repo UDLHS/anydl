@@ -71,6 +71,9 @@ async fn transfer_from(tag: bool, same: bool, corrupt: bool, signed: Option<&str
     let url = server(tag).await;
     let client = make_client("test", None).unwrap();
     let info = probe::probe(&client, &url).await.unwrap();
+    assert!(info.response.contains("HTTP 206"));
+    assert!(info.response.contains(&format!("Content-Range: bytes 0-0/{N}")));
+    assert_eq!(info.resume_reason(), if tag { "Yes" } else { "Ranges available, but no strong file validator" });
     let base = dir.path();
     let part = base.join("sample.zip.anydl-part");
     let mut old = vec![65; N];
@@ -227,12 +230,19 @@ async fn whole_file_answers_are_not_requested_twice() {
     let (info, opened) =
         anydl::probe::open(&client, &url, &Default::default(), &Default::default(), ua).await.unwrap();
     assert!(info.total.is_none() && !info.ranges && opened.is_some());
+    assert!(info.response.contains("HTTP 200 · Content-Length: absent · Content-Range: absent"));
+    assert_eq!(info.resume_reason(), "No usable byte range returned");
     let live = std::sync::Arc::new(anydl::engine::Live::default());
     let opts = anydl::engine::Options { live: Some(live.clone()), ..Default::default() };
     let global = anydl::engine::Global::new(4, None);
     let pb = indicatif::ProgressBar::hidden();
     let job = anydl::engine::download_opened(&client, &info, opened, dir.path(), Some("a.zip"), &opts, &global, &pb);
     tokio::pin!(job);
+    live.hold.store(true, SeqCst);
+    // The original stream stays open, even when bytes arrive during pause.
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(325), &mut job).await.is_err());
+    assert_eq!(live.done.load(SeqCst), 0);
+    live.hold.store(false, SeqCst);
     let mut early = false;
     let out = loop {
         tokio::select! {
@@ -246,4 +256,35 @@ async fn whole_file_answers_are_not_requested_twice() {
     assert!(early, "progress shows before the first megabyte, and not as finished");
     assert_eq!(std::fs::read(out.path).unwrap(), pattern(0, 600_000));
     assert_eq!(ASKED.load(SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_held_stream_never_publishes_or_leaves_a_partial() {
+    use std::{sync::{atomic::Ordering::SeqCst, Arc}, time::Duration};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/held.bin", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\nfirst").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let client = make_client("test", None).unwrap();
+    let (info, opened) = probe::open(&client, &url, &Default::default(), &Default::default(), "test").await.unwrap();
+    let live = Arc::new(Live::default());
+    live.hold.store(true, SeqCst);
+    let opts = Options { live: Some(live.clone()), ..Default::default() };
+    let dir = tempfile::tempdir().unwrap();
+    let global = Global::new(1, None);
+    let pb = ProgressBar::hidden();
+    let transfer = download_opened(&client, &info, opened, dir.path(), None, &opts, &global, &pb);
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(dir.path().join("held.bin.anydl-part").exists());
+        live.cancel.store(true, SeqCst);
+    };
+    let (result, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(3), transfer), cancel);
+    assert!(is_paused(&result.unwrap().err().unwrap()));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

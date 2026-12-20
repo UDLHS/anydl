@@ -190,6 +190,35 @@ pub fn from_browser(url: &str, filename: &str, size: Option<u64>) -> Option<Link
     })
 }
 
+/// Supply a local suggestion for ordinary file links. Dynamic pages and
+/// manifests still need the resolver. Never use query paths as directories.
+pub fn direct_hint(url: &str) -> Option<LinkInfo> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") || resolve::is_media_site(url) || anydl::torrent::is_torrent(url) {
+        return None;
+    }
+    let mut name = name_from_url(url);
+    if category_for(&name) == "General" {
+        let (_, file) = u.query_pairs().find(|(key, _)| matches!(key.as_ref(), "file" | "filename"))?;
+        name = file.rsplit(['/', '\\']).next()?.to_owned();
+    }
+    if category_for(&name) == "General" { return None; }
+    from_browser(url, &name, None)
+}
+
+#[cfg(test)]
+mod direct_tests {
+    use super::*;
+    #[test]
+    fn local_suggestions_do_not_fetch_files() {
+        assert_eq!(direct_hint("https://example.org/a%20b.pdf").unwrap().filename, "a b.pdf");
+        assert_eq!(direct_hint("https://example.org/download.php?file=CSVs%2Fx.zip").unwrap().filename, "x.zip");
+        for url in ["https://example.org/index.php", "https://example.org/a.torrent", "https://youtube.com/video.mp4", "https://example.org/a.m3u8"] {
+            assert!(direct_hint(url).is_none());
+        }
+    }
+}
+
 /// `without_tools`: the user chose to go on without installing the missing ones.
 pub async fn inspect(
     m: &Manager,
