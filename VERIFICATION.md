@@ -81,7 +81,7 @@ New tests use local servers that answer the first partial request with 407. They
 
 A local server plays Moodle: it labels a notebook as a web page, answers the first partial request with 407 and sends its login page without the session cookie. Tests check that the notebook downloads byte for byte with and without partial requests, and that the login page is never saved under the notebook's name. Other tests cover GitHub, GitLab, Hugging Face, Codeberg and Bitbucket preview links, finding the same file on a download page, and naming a saved page after its title. 68 engine tests, 19 app tests and 38 Node tests pass.
 
-A separate copy of the app was driven through its real window: the notebook, a login page saved as `.html`, and a 16 MB PDF from a GitHub preview link, each matching its SHA-256. Not checked: a signed-in eKel page through the extension, and pages that build their content with JavaScript (anydl saves the HTML the server sends, as IDM does).
+A separate copy of the app was driven through its real window: the notebook, a login page saved as `.html`, and a 16 MB PDF from a GitHub preview link, each matching its SHA-256. Not checked: a signed-in Moodle page through the extension, and pages that build their content with JavaScript (anydl saves the HTML the server sends, as IDM does).
 
 ## Remaining validation
 

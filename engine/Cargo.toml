@@ -3,6 +3,8 @@ name = "anydl"
 version = "0.1.7"
 edition = "2021"
 description = "Fast segmented downloader (phase 1 engine)"
+license = "MIT"
+repository = "https://github.com/UDLHS/anydl"
 
 [dependencies]
 httpdate = "1"

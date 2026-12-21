@@ -73,8 +73,8 @@ mod page_tests {
     use super::*;
     #[test]
     fn pages_are_named_like_a_browser_saves_them() {
-        let url = "https://ekel.kln.ac.lk/login/index.php";
-        assert_eq!(page_name(url, Some("Log in to the site | eKel(UoK)")), "Log in to the site _ eKel(UoK).html");
+        let url = "https://moodle.example.edu/login/index.php";
+        assert_eq!(page_name(url, Some("Log in to the site | Example (Uni)")), "Log in to the site _ Example (Uni).html");
         assert_eq!(page_name(url, None), "index.html");
         assert_eq!(page_name("https://example.org/", None), "example.org.html");
         assert_eq!(page_name("https://example.org/a", Some("...")), "a.html");

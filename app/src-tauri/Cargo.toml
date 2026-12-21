@@ -3,6 +3,8 @@ name = "anydl-app"
 version = "0.1.7"
 edition = "2021"
 description = "anydl desktop download manager"
+license = "MIT"
+repository = "https://github.com/UDLHS/anydl"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

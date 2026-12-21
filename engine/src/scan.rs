@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn reads_the_page_title() {
-        assert_eq!(page_title("<html><HEAD><Title lang=en>\n  Log in to the site | eKel&amp;(UoK)\n</title>").as_deref(), Some("Log in to the site | eKel&(UoK)"));
+        assert_eq!(page_title("<html><HEAD><Title lang=en>\n  Log in to the site | Example&amp;(Uni)\n</title>").as_deref(), Some("Log in to the site | Example&(Uni)"));
         assert_eq!(page_title("<title></title>"), None);
         assert_eq!(page_title("<p>no title</p>"), None);
     }
