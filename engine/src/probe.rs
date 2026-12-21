@@ -125,7 +125,7 @@ pub async fn open(
     // Some file servers reject the one-byte probe with 407 even though a
     // normal GET works. Retry once, keeping the same client and redirect rules.
     let mut full_get = false;
-    let resp = if private {
+    let (resp, asker) = if private {
         let mut b = Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(15));
         if !user_agent.is_empty() {
             b = b.user_agent(user_agent);
@@ -133,7 +133,7 @@ pub async fn open(
         let scoped = crate::auth::with_cookies(b, creds).build()?;
         let mut target = origin.clone();
         let mut hops = 0;
-        loop {
+        let resp = loop {
             let request = scoped
                 .get(target.clone())
                 .headers(plain_for(headers, &target))
@@ -154,20 +154,22 @@ pub async fn open(
             anyhow::ensure!(matches!(next.scheme(), "http" | "https"), "unsupported redirect");
             kept &= same_origin(&origin, &next);
             target = next;
-        }
+        };
+        (resp, scoped)
     } else {
         let request = client
             .get(origin.clone())
             .headers(plain_for(headers, &origin))
             .header("Accept-Encoding", "identity");
         let resp = send(request.try_clone().expect("GET without a body").header(RANGE, "bytes=0-0")).await?;
-        if retry_without_range(&resp) {
+        let resp = if retry_without_range(&resp) {
             full_get = true;
             drop(resp);
             send(request).await?
         } else {
             resp
-        }
+        };
+        (resp, client.clone())
     };
     let status = resp.status();
     let empty =
@@ -227,8 +229,89 @@ pub async fn open(
             |(a,b,n)| format!("bytes {a}-{b}/{n}")),
         match etag.as_deref() { None => "absent", Some(s) if s.starts_with("W/") => "weak", _ => "present" },
         if last_modified.is_some() { "present" } else { "absent" });
-    let info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept, response };
+    let mut info = ProbeInfo { origin, final_url, total, ranges, filename, content_type, etag, last_modified, date, kept, response };
+    // Moodle and others label files they don't know (.ipynb, for one) as web
+    // pages. When the name says file, let the content decide.
+    if is_html_type(info.content_type.as_deref()) && names_a_file(&info.filename) {
+        let resp = if status == StatusCode::OK {
+            Some(resp)
+        } else {
+            let request = asker
+                .get(info.final_url.clone())
+                .headers(plain_for(headers, &info.final_url))
+                .headers(creds.bound_for(&info.origin, &info.final_url, kept))
+                .header("Accept-Encoding", "identity")
+                .header(RANGE, format!("bytes=0-{}", PEEK - 1));
+            send(request).await.ok().filter(|r| r.status().is_success())
+        };
+        if let Some(resp) = resp.filter(|r| identity(r.headers())) {
+            if !is_page(&info.filename, &peek(resp).await) {
+                info.content_type = None;
+            }
+        }
+        // The start of the body is used up: a download asks again.
+        return Ok((info, None));
+    }
     Ok((info, whole.then_some(resp)))
+}
+
+const PEEK: usize = 1024;
+
+/// The first bytes of a body, as many as arrive in time.
+async fn peek(mut resp: reqwest::Response) -> Vec<u8> {
+    let mut head = Vec::new();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while head.len() < PEEK {
+            let Ok(Some(chunk)) = resp.chunk().await else { break };
+            head.extend_from_slice(&chunk);
+        }
+    })
+    .await;
+    head.truncate(PEEK);
+    head
+}
+
+/// Does this Content-Type say "web page"?
+pub fn is_html_type(content_type: Option<&str>) -> bool {
+    let mime = content_type.unwrap_or_default().split(';').next().unwrap_or_default().trim();
+    mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
+}
+
+/// A name with an extension that isn't a web page's own.
+fn names_a_file(name: &str) -> bool {
+    const PAGES: [&str; 14] =
+        ["htm", "html", "xhtml", "shtml", "mhtml", "php", "phtml", "asp", "aspx", "jsp", "jspx", "cfm", "cgi", "do"];
+    let Some((_, ext)) = name.rsplit_once('.') else { return false };
+    (1..=10).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && ext.bytes().any(|b| b.is_ascii_alphabetic())
+        && !PAGES.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// Is the body labelled as a web page really one? Unclear cases count as a
+/// page, so a login or error page is never saved under a file's name.
+fn is_page(name: &str, head: &[u8]) -> bool {
+    // Formats that are never plain text: text here is an error message.
+    const BINARY: [&str; 47] = [
+        "zip", "rar", "7z", "gz", "xz", "tgz", "bz2", "tar", "zst", "iso", "exe", "msi", "msix", "appx", "apk", "dmg", "pkg",
+        "deb", "rpm", "mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "wmv", "3gp", "mp3", "m4a", "flac", "wav", "ogg",
+        "opus", "aac", "wma", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "epub", "odt", "jpg", "jpeg", "png",
+    ];
+    if head.starts_with(b"%PDF-") || head.contains(&0) {
+        return false;
+    }
+    let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let text = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if matches!(ext.as_str(), "ipynb" | "json") {
+        return !text.starts_with(['{', '[']);
+    }
+    text.is_empty()
+        || text.starts_with('<')
+        || text.contains("<html")
+        || text.contains("<!doctype")
+        || ext == "pdf"
+        || BINARY.contains(&ext.as_str())
 }
 
 fn retry_without_range(resp: &reqwest::Response) -> bool {
@@ -349,6 +432,28 @@ mod tests {
     fn parses_disposition() {
         assert_eq!(filename_from_disposition(r#"attachment; filename="a b.zip""#).unwrap(), "a b.zip");
         assert_eq!(filename_from_disposition("attachment; filename=x.bin; filename*=UTF-8''%E0%B6%85.mp4").unwrap(), "අ.mp4");
+    }
+
+    #[test]
+    fn tells_mislabelled_files_from_pages() {
+        for name in ["Android_Malware.ipynb", "a.csv", "setup.EXE", "x.7z"] {
+            assert!(names_a_file(name), "{name}");
+        }
+        for name in ["download", "index.php", "Page.HTML", "v1.2", "view.", "some.long sentence"] {
+            assert!(!names_a_file(name), "{name}");
+        }
+        let file = |name: &str, head: &[u8]| !is_page(name, head);
+        assert!(file("a.ipynb", b"{ \"nbformat\": 4, \"text/html\": \"<html>\""));
+        assert!(file("a.csv", b"\xef\xbb\xbfid,name\n1,x"));
+        assert!(file("a.pdf", b"%PDF-1.7\n"));
+        assert!(file("a.zip", b"PK\x03\x04\x14\0\0\0"));
+        // Login pages and error messages stay pages, whatever the name says.
+        assert!(!file("a.ipynb", b"\n <!DOCTYPE html><title>Log in"));
+        assert!(!file("a.ipynb", b"Session expired"));
+        assert!(!file("a.csv", b"Notice: x<br>\n<html>"));
+        assert!(!file("a.zip", b"This link has expired"));
+        assert!(!file("a.pdf", b"Access denied"));
+        assert!(!file("a.csv", b""));
     }
 
     #[test]

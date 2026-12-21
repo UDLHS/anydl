@@ -741,10 +741,7 @@ impl Manager {
                         _ = async { while !live.cancelled() { tokio::time::sleep(Duration::from_millis(75)).await; } } => return Err(engine::Paused.into()),
                     };
                     match opened {
-                        Ok((info, _)) if info.content_type.as_deref().is_some_and(|t| {
-                            let mime = t.split(';').next().unwrap_or("").trim();
-                            mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
-                        }) => {
+                        Ok((info, _)) if probe::is_html_type(info.content_type.as_deref()) => {
                             last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
                             ));

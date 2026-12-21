@@ -508,6 +508,11 @@ pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaIn
             }
             _ => {}
         }
+        // yt-dlp's guess for any link that isn't HTML: "could be a video".
+        // With no media type or extension behind it, it isn't one.
+        if v["direct"].as_bool() == Some(true) && v["ext"].as_str() == Some("unknown_video") {
+            return Err(NoMedia(format!("{url} is not a video or audio file")).into());
+        }
         if v["_has_drm"].as_bool() == Some(true) {
             bail!("this media is DRM-protected (copy protection); anydl doesn't break DRM");
         }

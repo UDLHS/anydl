@@ -263,8 +263,7 @@ async fn check_course_file(inc: &Incoming) -> anyhow::Result<()> {
     let creds = anydl::auth::Credentials::from_netscape(&cookie_text(&inc.cookies));
     let headers = crate::inspect::headers_for(inc.referer.as_deref().or(inc.page_url.as_deref()));
     let info = anydl::probe::probe_auth(&client, &inc.url, &headers, &creds, ua).await?;
-    let mime = info.content_type.as_deref().unwrap_or_default().split(';').next().unwrap_or_default().trim();
-    anyhow::ensure!(!mime.eq_ignore_ascii_case("text/html") && !mime.eq_ignore_ascii_case("application/xhtml+xml"));
+    anyhow::ensure!(!anydl::probe::is_html_type(info.content_type.as_deref()));
     if let (Some(expected), Some(actual)) = (inc.size, info.total) {
         anyhow::ensure!(expected == 0 || actual == expected);
     }
