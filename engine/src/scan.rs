@@ -129,6 +129,31 @@ pub async fn scan(client: &Client, page: &str) -> Result<Vec<Found>> {
     Ok(find_files(&html, &base))
 }
 
+/// A link that names a file (setup.exe, x.pdf) but opened a web page: a
+/// download landing page. Find the link to the same file on it.
+pub async fn same_file(
+    client: &Client,
+    page: &str,
+    headers: &reqwest::header::HeaderMap,
+    creds: &crate::auth::Credentials,
+    user_agent: &str,
+) -> Option<(crate::probe::ProbeInfo, Option<reqwest::Response>)> {
+    let page = Url::parse(page).ok()?;
+    let want = crate::probe::filename_from_url(&page).filter(|n| n.contains('.'))?;
+    for f in scan(client, page.as_str()).await.ok()? {
+        let Ok(link) = Url::parse(&f.url) else { continue };
+        if link == page || crate::probe::filename_from_url(&link).as_deref() != Some(&want) {
+            continue;
+        }
+        if let Ok((info, opened)) = crate::probe::open(client, &f.url, headers, creds, user_agent).await {
+            if !crate::probe::is_html_type(info.content_type.as_deref()) {
+                return Some((info, opened));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -49,6 +49,45 @@ pub fn is_media_site(link: &str) -> bool {
     HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
 
+/// Code hosts show a file on a preview page whose address ends in the file's
+/// name (github.com/…/blob/main/slides.pdf). Give the address of the file
+/// itself, on the same host; any other link comes back unchanged.
+pub fn raw_link(link: url::Url) -> url::Url {
+    let host = link.host_str().unwrap_or_default().trim_start_matches("www.").to_ascii_lowercase();
+    let Some(mut parts) = link.path_segments().map(|s| s.map(str::to_owned).collect::<Vec<_>>()) else { return link };
+    let is = |i: usize, name: &str| parts.get(i).is_some_and(|p| p == name);
+    // Folders live under the same address as files here, so look for a dot.
+    let file = parts.last().is_some_and(|p| p.contains('.'));
+    let found = match host.as_str() {
+        // owner / repo / blob / branch / file
+        "github.com" if is(2, "blob") && parts.len() > 4 => Some((2, "raw")),
+        // [datasets|spaces /] [owner /] repo / blob / branch / file
+        "huggingface.co" => (1..=3).find(|&i| is(i, "blob") && parts.len() > i + 2).map(|i| (i, "resolve")),
+        // owner / repo / src / branch|tag|commit / name / file
+        "codeberg.org" | "gitea.com"
+            if is(2, "src") && file && parts.len() > 5 && ["branch", "tag", "commit"].iter().any(|k| is(3, k)) =>
+        {
+            Some((2, "raw"))
+        }
+        // owner / repo / src / branch / file
+        "bitbucket.org" if is(2, "src") && file && parts.len() > 4 => Some((2, "raw")),
+        // GitLab, on any host: group / … / repo / - / blob / branch / file
+        _ => parts
+            .windows(2)
+            .position(|w| w[0] == "-" && w[1] == "blob")
+            .filter(|&i| i >= 2 && parts.len() > i + 3)
+            .map(|i| (i + 1, "raw")),
+    };
+    let Some((at, word)) = found.filter(|_| parts.last().is_some_and(|p| !p.is_empty())) else { return link };
+    parts[at] = word.to_owned();
+    let mut raw = link;
+    raw.set_path(&parts.join("/"));
+    // Only about the preview (?plain=1, #L10).
+    raw.set_query(None);
+    raw.set_fragment(None);
+    raw
+}
+
 pub async fn resolve(client: &Client, link: &str) -> Result<Kind> {
     if link.to_ascii_lowercase().starts_with("magnet:") {
         return Ok(Kind::Magnet);
@@ -105,6 +144,34 @@ mod tests {
         assert!(is_media_site("https://x.com/a/status/1"));
         assert!(!is_media_site("https://notyoutube.com/x"));
         assert!(!is_media_site("https://dl.google.com/go.zip"));
+    }
+
+    #[test]
+    fn preview_pages_lead_to_the_file() {
+        let raw = |s: &str| raw_link(url::Url::parse(s).unwrap()).to_string();
+        for (page, file) in [
+            ("https://github.com/o/r/blob/main/slides/a%20b.pdf?plain=1#L3", "https://github.com/o/r/raw/main/slides/a%20b.pdf"),
+            ("https://github.com/o/r/blob/main/LICENSE", "https://github.com/o/r/raw/main/LICENSE"),
+            ("https://git.uni.edu/g/sub/r/-/blob/main/x.csv?ref_type=heads", "https://git.uni.edu/g/sub/r/-/raw/main/x.csv"),
+            ("https://huggingface.co/o/m/blob/main/model.bin", "https://huggingface.co/o/m/resolve/main/model.bin"),
+            ("https://huggingface.co/gpt2/blob/main/a.json", "https://huggingface.co/gpt2/resolve/main/a.json"),
+            ("https://huggingface.co/datasets/o/d/blob/main/d.csv", "https://huggingface.co/datasets/o/d/resolve/main/d.csv"),
+            ("https://codeberg.org/o/r/src/branch/main/a.md", "https://codeberg.org/o/r/raw/branch/main/a.md"),
+            ("https://bitbucket.org/o/r/src/main/a.md", "https://bitbucket.org/o/r/raw/main/a.md"),
+        ] {
+            assert_eq!(raw(page), file);
+            assert_eq!(raw(file), file);
+        }
+        for same in [
+            "https://github.com/o/r",
+            "https://github.com/o/r/tree/main/blob/x.pdf",
+            "https://github.com/o/r/blob/main/",
+            "https://github.com/o/r/releases/download/v1/a.zip?x=1",
+            "https://codeberg.org/o/r/src/branch/main/folder",
+            "https://example.org/o/r/blob/main/a.pdf?x=1",
+        ] {
+            assert_eq!(raw(same), same);
+        }
     }
 
     #[test]

@@ -289,12 +289,8 @@ pub async fn inspect(
         let want = name_from_url(url);
         if !matches!(category_for(&want), "General" | "Video" | "Music" | "Images") {
             if let Ok(c) = engine::make_client(CHROME_UA, None) {
-                if let Ok(found) = scan::scan(&c, url).await {
-                    if let Some(f) = found.iter().find(|f| name_from_url(&f.url) == want) {
-                        if let Ok(resolve::Kind::Direct(info)) = resolve::resolve_auth(&c, &f.url, &headers, &creds, browser.unwrap_or(CHROME_UA)).await {
-                            return file_info(info, url);
-                        }
-                    }
+                if let Some((info, _)) = scan::same_file(&c, url, &headers, &creds, browser.unwrap_or(CHROME_UA)).await {
+                    return file_info(info, url);
                 }
             }
         }

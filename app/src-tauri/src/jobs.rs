@@ -734,6 +734,7 @@ impl Manager {
                 // Browser identity first, then our own: use whichever gets the file.
                 let mut got = None;
                 let mut last_err = None;
+                let mut page = false;
                 for (ua, creds) in identities(job.user_agent.as_deref(), &creds) {
                     let client = engine::make_client(&ua, None)?;
                     let opened = tokio::select! {
@@ -742,6 +743,7 @@ impl Manager {
                     };
                     match opened {
                         Ok((info, _)) if probe::is_html_type(info.content_type.as_deref()) => {
+                            page = true;
                             last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
                             ));
@@ -757,6 +759,17 @@ impl Manager {
                     // Chrome holds the original response. Release it on failure
                     // instead of making a second anonymous request to this site.
                     if job.browser_token.is_some() { break; }
+                }
+                // The link's name said file, so nobody looked closer when it was
+                // added. It may be a download page that links to the file.
+                if got.is_none() && page && job.browser_token.is_none() {
+                    let ua = job.user_agent.clone().unwrap_or_else(|| CHROME_UA.into());
+                    let client = engine::make_client(&ua, None)?;
+                    let found = tokio::select! {
+                        result = anydl::scan::same_file(&client, &job.url, &headers, &creds, &ua) => result,
+                        _ = async { while !live.cancelled() { tokio::time::sleep(Duration::from_millis(75)).await; } } => return Err(engine::Paused.into()),
+                    };
+                    got = found.map(|(info, opened)| (ua, creds.clone(), client, info, opened));
                 }
                 let Some((ua, creds, client, info, opened)) = got else {
                     return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("couldn't reach the server")));

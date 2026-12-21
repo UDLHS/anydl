@@ -119,7 +119,7 @@ pub async fn open(
     creds: &Credentials,
     user_agent: &str,
 ) -> Result<(ProbeInfo, Option<reqwest::Response>)> {
-    let origin = Url::parse(url)?;
+    let origin = crate::resolve::raw_link(Url::parse(url)?);
     let private = creds.is_private();
     let mut kept = true;
     // Some file servers reject the one-byte probe with 407 even though a
@@ -348,7 +348,7 @@ fn filename_from_disposition(v: &str) -> Option<String> {
     None
 }
 
-fn filename_from_url(u: &Url) -> Option<String> {
+pub(crate) fn filename_from_url(u: &Url) -> Option<String> {
     let last = u.path_segments()?.filter(|s| !s.is_empty()).last()?;
     let name = percent_decode_str(last).decode_utf8_lossy().into_owned();
     (!name.is_empty()).then_some(name)
