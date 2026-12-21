@@ -90,6 +90,10 @@ pub struct Job {
     /// folder this job created.
     #[serde(default)]
     pub part: Option<PathBuf>,
+    /// A web page the user chose to save as it is (.html): a page answer is
+    /// the file here, not a failure.
+    #[serde(default)]
+    pub page: bool,
 }
 
 /// A new random job owner id (128 bits).
@@ -742,7 +746,7 @@ impl Manager {
                         _ = async { while !live.cancelled() { tokio::time::sleep(Duration::from_millis(75)).await; } } => return Err(engine::Paused.into()),
                     };
                     match opened {
-                        Ok((info, _)) if probe::is_html_type(info.content_type.as_deref()) => {
+                        Ok((info, _)) if !job.page && probe::is_html_type(info.content_type.as_deref()) => {
                             page = true;
                             last_err.get_or_insert(anyhow::anyhow!(
                                 "the server sent a web page instead of the file (link expired or login needed)"
@@ -954,6 +958,7 @@ mod tests {
             source: None,
             owner: None,
             part: None,
+            page: false,
         };
         let sidecar = |name: &str, origin: &str| {
             anydl::meta::Meta {
@@ -1049,6 +1054,7 @@ mod tests {
             source: Some(src.clone()),
             owner: None,
             part: None,
+            page: false,
         };
         remove_torrent_files(&j);
         assert!(!pack.join("a.txt").exists() && !pack.join("sub/b.txt").exists());

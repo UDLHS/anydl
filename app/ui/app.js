@@ -359,9 +359,9 @@ function drawInfo(){
   } else if(info.kind==='images' || info.kind==='files'){
     top = `<div style="font-weight:600">${esc(info.title)}</div>`;
     extra = (info.kind==='files' ? `<div class="row"><label>Files</label><label class="check"><input type="checkbox" id="allItems"> All</label><span class="muted">pick the ones you want</span></div>` : '') +
-      `<div class="picklist" id="items">${info.files.slice(0,300).map((f,i)=>`<label><input type="checkbox" ${info.kind==='images'||info.files.length<=3?'checked':''} data-i="${i}"><span>${esc(f.name)}</span><small>${esc(f.category)}</small></label>`).join('')}</div>`;
+      `<div class="picklist" id="items">${info.files.slice(0,300).map((f,i)=>`<label><input type="checkbox" ${!f.page&&(info.kind==='images'||info.files.length<=4)?'checked':''} data-i="${i}"><span>${esc(f.name)}</span><small>${f.page?'This page':esc(f.category)}</small></label>`).join('')}</div>`;
   } else {
-    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)}${info.fromBrowser?'':' · '+(info.resumable?'resume supported':'safe resume unavailable')}</div></div></div>`;
+    top = `<div class="row" style="gap:10px">${ICON[cat]?ICON[cat].replace('<svg','<svg width="36" height="36"'):''}<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(info.filename)}</div><div class="muted">${esc(info.site)}${info.page?' · web page, saved as it is':info.fromBrowser?'':' · '+(info.resumable?'resume supported':'safe resume unavailable')}</div></div></div>`;
   }
   const single = info.kind==='file' || info.kind==='media';
   const sized = single || info.kind==='torrent';
@@ -458,7 +458,7 @@ async function addFromInfo(start){
     const [dir, name] = splitPath(path);
     if(!dir || !name || /[<>:"|?*\x00-\x1f]|[. ]$/.test(name) || !/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(dir))
       throw Error('Enter a full folder path and a valid filename.');
-    ids = await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: !!info.resumable } });
+    ids = await call('add_download', { req: { ...base, url: info.url, kind: info.kind, name, dir, size: info.size, resumable: !!info.resumable, page: !!info.page } });
   } else if(info.kind==='playlist'){
     const picked = $$('#items input:checked').map(i=>info.entries[+i.dataset.i]);
     for(const e of picked) await call('add_download', { req: { ...base, url: e.url, kind: 'media', name: e.title.replace(/[<>:"/\\|?*]/g,'_') + (audio?'.'+audio:'.mp4'), dir: path } });
@@ -474,7 +474,7 @@ async function addFromInfo(start){
     const picked = $$('#items input:checked').map(i=>info.files[+i.dataset.i]);
     for(const f of picked){
       const d = pending.dirOverride || await call('dir_for',{category:f.category});
-      await call('add_download', { req: { ...base, category: f.category, url: f.url, kind: 'file', name: f.name, dir: d } });
+      await call('add_download', { req: { ...base, category: f.category, url: f.url, kind: 'file', name: f.name, dir: d, page: !!f.page } });
     }
   }
   pending.saving=false;

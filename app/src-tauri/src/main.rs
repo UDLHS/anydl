@@ -156,6 +156,9 @@ struct AddReq {
     /// Torrents: picked file indexes and the saved .torrent.
     files: Option<Vec<usize>>,
     source: Option<String>,
+    /// A web page to save as it is (.html).
+    #[serde(default)]
+    page: bool,
 }
 
 fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) -> Job {
@@ -191,6 +194,7 @@ fn new_job(m: &Manager, r: &AddReq, kind: Kind, name: String, category: String) 
         source: r.source.as_ref().map(PathBuf::from),
         owner: None,
         part: None,
+        page: r.page && kind == Kind::File,
     }
 }
 
@@ -211,7 +215,7 @@ async fn add_download(m: M<'_>, req: AddReq) -> Result<Vec<u64>, String> {
     let r = AddReq { site, size: info.size, resumable: info.resumable, ..req };
     let ids = match info.kind.as_str() {
         "file" => {
-            vec![m.add(new_job(&m, &AddReq { url: info.url.clone(), ..r }, Kind::File, info.filename, info.category), r.start)]
+            vec![m.add(new_job(&m, &AddReq { url: info.url.clone(), page: info.page, ..r }, Kind::File, info.filename, info.category), r.start)]
         }
         "media" => vec![m.add(new_job(&m, &r, Kind::Media, info.filename, info.category), r.start)],
         "playlist" => info
@@ -272,6 +276,7 @@ impl AddReq {
             description: None,
             files: None,
             source: None,
+            page: false,
         }
     }
 }

@@ -4,6 +4,7 @@
 
 - **Jupyter notebooks and other files that a site wrongly labels as web pages are no longer offered as MP3.** Moodle does this with `.ipynb` files. anydl now looks at the start of the file, shows its real name and size, and downloads it as a file. Login and error pages are still not saved in its place.
 - **Files on GitHub download from their preview page.** A link such as `github.com/…/blob/main/slides.pdf` opens a page, not the file, and failed with "the server sent a web page instead of the file". anydl now gets the file itself. This also works for GitLab, Hugging Face, Codeberg and Bitbucket.
+- **Any web page can be saved as an .html file, like in IDM.** A page with nothing else to download used to end with "No video, audio, images or downloadable files found". anydl now offers the page itself, named after its title. When a page has files, the page is first in the list, unticked. Pages are read with your browser login, so a course page isn't mistaken for the login page.
 - If a link that ends in a file name opens a download page, anydl now also looks for that file on the page when the download starts.
 
 ## 0.1.6 (2026-12-20)

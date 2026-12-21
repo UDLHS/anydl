@@ -123,10 +123,33 @@ pub fn find_files(html: &str, base: &Url) -> Vec<Found> {
 }
 
 pub async fn scan(client: &Client, page: &str) -> Result<Vec<Found>> {
+    Ok(scan_page(client, page).await?.0)
+}
+
+/// The files on a page, and the page's own title.
+pub async fn scan_page(client: &Client, page: &str) -> Result<(Vec<Found>, Option<String>)> {
     let resp = client.get(page).send().await.context("couldn't open the page")?;
     let base = resp.url().clone();
     let html = resp.text().await.context("couldn't read the page")?;
-    Ok(find_files(&html, &base))
+    Ok((find_files(&html, &base), page_title(&html)))
+}
+
+/// The text of the page's <title>, as a browser shows it in the tab.
+pub fn page_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let text = html[start..end]
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&nbsp;", " ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// A link that names a file (setup.exe, x.pdf) but opened a web page: a
@@ -157,6 +180,13 @@ pub async fn same_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_page_title() {
+        assert_eq!(page_title("<html><HEAD><Title lang=en>\n  Log in to the site | eKel&amp;(UoK)\n</title>").as_deref(), Some("Log in to the site | eKel&(UoK)"));
+        assert_eq!(page_title("<title></title>"), None);
+        assert_eq!(page_title("<p>no title</p>"), None);
+    }
 
     #[test]
     fn finds_files_on_a_page() {

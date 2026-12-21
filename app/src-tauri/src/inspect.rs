@@ -35,6 +35,8 @@ pub struct LinkInfo {
     pub needs: Vec<&'static str>,
     /// Tools that might find more on this page.
     pub offer: Vec<&'static str>,
+    /// The link is a web page, saved as it is (an .html file).
+    pub page: bool,
 }
 
 #[derive(Serialize)]
@@ -42,6 +44,42 @@ pub struct FoundFile {
     pub url: String,
     pub name: String,
     pub category: String,
+    /// The page itself, saved as an .html file.
+    pub page: bool,
+}
+
+/// What to call a saved web page: its title, like a browser's Save as.
+pub fn page_name(url: &str, title: Option<&str>) -> String {
+    let base = title.map(anydl::probe::sanitize_filename).filter(|t| t != "download").unwrap_or_else(|| {
+        let last = name_from_url(url);
+        let stem = last.rsplit_once('.').map_or(last.as_str(), |(s, _)| s);
+        match stem {
+            "" | "download" => site_of(url),
+            s => s.to_owned(),
+        }
+    });
+    let base = if base.is_empty() { "page".to_owned() } else { base };
+    // Leave room for the extension within the name limit.
+    let base: String = base.chars().take(150).collect();
+    format!("{}.html", base.trim_end_matches(['.', ' ']))
+}
+
+fn page_file(url: &str, title: Option<&str>) -> FoundFile {
+    FoundFile { url: url.into(), name: page_name(url, title), category: "General".into(), page: true }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    #[test]
+    fn pages_are_named_like_a_browser_saves_them() {
+        let url = "https://ekel.kln.ac.lk/login/index.php";
+        assert_eq!(page_name(url, Some("Log in to the site | eKel(UoK)")), "Log in to the site _ eKel(UoK).html");
+        assert_eq!(page_name(url, None), "index.html");
+        assert_eq!(page_name("https://example.org/", None), "example.org.html");
+        assert_eq!(page_name("https://example.org/a", Some("...")), "a.html");
+        assert!(page_name(url, Some(&"x".repeat(400))).len() <= 160);
+    }
 }
 
 pub fn category_for(name: &str) -> &'static str {
@@ -337,34 +375,53 @@ async fn images_or_files(
                 thumbnail: imgs.first().cloned(),
                 files: imgs
                     .into_iter()
-                    .map(|u| FoundFile { name: name_from_url(&u), url: u, category: "Images".into() })
+                    .map(|u| FoundFile { name: name_from_url(&u), url: u, category: "Images".into(), page: false })
                     .collect(),
                 ..Default::default()
             };
         }
     }
-    let _ = (referer, cookies);
-    let client = match engine::make_client(CHROME_UA, None) {
+    // Read the page as the browser would: signed in, so a course page isn't
+    // taken for the login page.
+    let creds = credentials_from(cookies.map(|p| p.as_path()));
+    let client = anydl::auth::with_cookies(reqwest::Client::builder(), &creds)
+        .user_agent(CHROME_UA)
+        .default_headers(headers_for(referer))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(60))
+        .build();
+    let client = match client {
         Ok(c) => c,
         Err(e) => return err(url, e),
     };
-    match scan::scan(&client, url).await {
-        Ok(found) if !found.is_empty() => LinkInfo {
+    match scan::scan_page(&client, url).await {
+        Ok((found, title)) if !found.is_empty() => LinkInfo {
             kind: "files".into(),
             url: url.into(),
             title: format!("{} file(s) on {}", found.len(), site_of(url)),
             site: site_of(url),
-            files: found
-                .into_iter()
-                .map(|f| {
+            // The page itself comes first, unticked: some want it too.
+            files: std::iter::once(page_file(url, title.as_deref()))
+                .chain(found.into_iter().map(|f| {
                     let name = name_from_url(&f.url);
-                    FoundFile { category: category_for(&name).into(), name, url: f.url }
-                })
+                    FoundFile { category: category_for(&name).into(), name, url: f.url, page: false }
+                }))
                 .collect(),
             offer,
             ..Default::default()
         },
-        Ok(_) => LinkInfo { offer, ..err(url, "No video, audio, images or downloadable files found on this page.") },
+        // Nothing else here: the page is the download, as in a browser's Save as.
+        Ok((_, title)) => LinkInfo {
+            kind: "file".into(),
+            url: url.into(),
+            title: title.clone().unwrap_or_default(),
+            filename: page_name(url, title.as_deref()),
+            category: "General".into(),
+            site: site_of(url),
+            page: true,
+            offer,
+            ..Default::default()
+        },
         Err(e) => LinkInfo { offer, ..err(url, short(&e)) },
     }
 }
