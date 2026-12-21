@@ -77,6 +77,12 @@ An engineering review confirmed two P0 problems in 0.1.1: a refreshed signed lin
 
 New tests use local servers that answer the first partial request with 407. They check that anydl retries once with the same cookies and browser name, that a real proxy login request is reported and not retried, and that a Moodle file is left to Chrome when the site sends a login page. 62 engine tests, 18 app tests and 38 Node tests pass. Not checked: a signed-in download from a real Moodle site.
 
+### Mislabelled files, preview links and saving pages (0.1.7)
+
+A local server plays Moodle: it labels a notebook as a web page, answers the first partial request with 407 and sends its login page without the session cookie. Tests check that the notebook downloads byte for byte with and without partial requests, and that the login page is never saved under the notebook's name. Other tests cover GitHub, GitLab, Hugging Face, Codeberg and Bitbucket preview links, finding the same file on a download page, and naming a saved page after its title. 68 engine tests, 19 app tests and 38 Node tests pass.
+
+A separate copy of the app was driven through its real window: the notebook, a login page saved as `.html`, and a 16 MB PDF from a GitHub preview link, each matching its SHA-256. Not checked: a signed-in eKel page through the extension, and pages that build their content with JavaScript (anydl saves the HTML the server sends, as IDM does).
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

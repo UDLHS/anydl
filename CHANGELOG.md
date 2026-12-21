@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 (2026-12-21)
 
 - **Jupyter notebooks and other files that a site wrongly labels as web pages are no longer offered as MP3.** Moodle does this with `.ipynb` files. anydl now looks at the start of the file, shows its real name and size, and downloads it as a file. Login and error pages are still not saved in its place.
 - **Files on GitHub download from their preview page.** A link such as `github.com/…/blob/main/slides.pdf` opens a page, not the file, and failed with "the server sent a web page instead of the file". anydl now gets the file itself. This also works for GitLab, Hugging Face, Codeberg and Bitbucket.
