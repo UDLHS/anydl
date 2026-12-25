@@ -47,6 +47,8 @@ Paste the link of the page, or use the download button on the video.
 
 Pick a quality, or **MP3** or **M4A** for sound only. Playlists and galleries show a list to tick. The sizes are estimates.
 
+A link to a single YouTube video shows its qualities after about a second. Playlists, live or age-restricted videos and other sites can take longer, because yt-dlp looks them up. After you click **Start Download**, the window says "Reading video info" while yt-dlp gets the actual video links.
+
 The first video needs a few free programs, which anydl offers to install. See [Getting started](getting-started.md#5-videos-the-first-time). yt-dlp, the one that reads video sites, updates itself once a day.
 
 ## Torrents

@@ -281,6 +281,12 @@ pub async fn inspect(
         if ask {
             return need_tools();
         }
+        // One request instead of yt-dlp's many; it still does the download.
+        if let Some(id) = anydl::youtube::video_id(url).filter(|_| tools.is_some()) {
+            if let Some(info) = anydl::youtube::peek(browser.unwrap_or(CHROME_UA), &id).await {
+                return media_info(info);
+            }
+        }
         return match &tools {
             Some(t) => match media::inspect(t, &mo, url).await {
                 Ok(info) => media_info(info),

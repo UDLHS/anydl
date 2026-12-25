@@ -462,6 +462,34 @@ pub struct MediaInfo {
     pub entries: Vec<Entry>,
 }
 
+/// The heights on offer (best first) with their sizes, and the audio's size,
+/// from formats as yt-dlp describes them.
+pub(crate) fn qualities(formats: &[Value]) -> (Vec<Quality>, Option<u64>) {
+    let size = |f: &Value| f["filesize"].as_u64().or(f["filesize_approx"].as_u64());
+    // Preview pictures (storyboards) have a height too, but say "none".
+    let is_video = |f: &Value| f["vcodec"].as_str().map_or(f["height"].is_u64(), |c| c != "none");
+    let audio_size = formats
+        .iter()
+        .filter(|f| f["vcodec"].as_str() == Some("none") && f["acodec"].as_str().is_some_and(|c| c != "none"))
+        .filter_map(size)
+        .max();
+    let mut by_height: std::collections::BTreeMap<u32, Option<u64>> = Default::default();
+    for f in formats.iter().filter(|f| is_video(f)) {
+        let Some(h) = f["height"].as_u64() else { continue };
+        let sz = size(f).map(|s| {
+            // Video-only streams get the audio added on.
+            if f["acodec"].as_str() == Some("none") { s + audio_size.unwrap_or(0) } else { s }
+        });
+        let e = by_height.entry(h as u32).or_insert(None);
+        *e = match (*e, sz) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    let qualities = by_height.into_iter().rev().map(|(height, size)| Quality { height, size }).collect();
+    (qualities, audio_size)
+}
+
 /// Look at a media link without downloading. A [`NoMedia`] error means
 /// there's no video or audio (try images or the page's files next).
 pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaInfo> {
@@ -517,27 +545,7 @@ pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaIn
             bail!("this media is DRM-protected (copy protection); anydl doesn't break DRM");
         }
         let formats = v["formats"].as_array().cloned().unwrap_or_default();
-        let size = |f: &Value| f["filesize"].as_u64().or(f["filesize_approx"].as_u64());
-        let is_video = |f: &Value| f["vcodec"].as_str().is_some_and(|c| c != "none") || f["height"].as_u64().is_some();
-        let audio_size = formats
-            .iter()
-            .filter(|f| f["vcodec"].as_str() == Some("none") && f["acodec"].as_str().is_some_and(|c| c != "none"))
-            .filter_map(size)
-            .max();
-        let mut by_height: std::collections::BTreeMap<u32, Option<u64>> = Default::default();
-        for f in formats.iter().filter(|f| is_video(f)) {
-            let Some(h) = f["height"].as_u64() else { continue };
-            let sz = size(f).map(|s| {
-                // Video-only streams get the audio added on.
-                if f["acodec"].as_str() == Some("none") { s + audio_size.unwrap_or(0) } else { s }
-            });
-            let e = by_height.entry(h as u32).or_insert(None);
-            *e = match (*e, sz) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-        }
-        let qualities: Vec<Quality> = by_height.into_iter().rev().map(|(height, size)| Quality { height, size }).collect();
+        let (qualities, audio_size) = qualities(&formats);
         let kind = if qualities.is_empty() && v["vcodec"].as_str().map_or(true, |c| c == "none") { "audio" } else { "video" };
         return Ok(MediaInfo {
             kind: kind.into(),

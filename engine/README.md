@@ -41,6 +41,7 @@ anydl --info <playlist link>                         # list what's in it
 anydl --cookies-from-browser edge <instagram link>   # sites that need you logged in
 ```
 - **How it works:** yt-dlp finds the real streams, **our engine downloads them** (multi-connection, with the headers and chunk size the site expects), and ffmpeg merges video + audio or converts the audio.
+- **Quick look:** the desktop app reads the title, length and qualities of a single YouTube video from its page with one request (`src/youtube.rs`). If the page doesn't settle it, yt-dlp is asked.
 - **Fallback:** if a site refuses our engine (TikTok), or the stream is HLS/DASH fragments (SoundCloud), yt-dlp downloads that stream itself, 8 fragments at a time.
 - **Tested working:** YouTube (video, audio, playlists), TikTok, X (1080p video), Facebook (public), SoundCloud, Imgur, Wikimedia, W3Schools embedded video, 7-Zip and VLC download pages. YouTube was 16% faster than yt-dlp's own download (110 s vs 130 s, 96 MB).
 - **Login needed** — use the browser cookie option for sites that require authentication. The paired desktop extension can also supply cookies when enabled.

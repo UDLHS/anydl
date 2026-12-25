@@ -22,6 +22,7 @@ percent-encoding = "2"
 arboard = "3"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 sha2 = "0.11.3"
+flate2 = "1"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

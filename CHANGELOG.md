@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A pasted YouTube link opens Download File Info much sooner.** anydl used to run yt-dlp's full lookup just to show the title and qualities, and then again for the download. It now reads them from the video page with one request. Playlists, live, private and age-restricted videos are still looked up by yt-dlp.
+- Preview thumbnails are no longer listed as extra low qualities such as 90p, 45p and 27p.
+
 ## 0.1.7 (2026-12-21)
 
 - **Jupyter notebooks and other files that a site wrongly labels as web pages are no longer offered as MP3.** Moodle does this with `.ipynb` files. anydl now looks at the start of the file, shows its real name and size, and downloads it as a file. Login and error pages are still not saved in its place.

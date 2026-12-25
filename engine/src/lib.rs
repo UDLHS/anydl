@@ -16,3 +16,4 @@ pub mod resolve;
 pub mod scan;
 pub mod toolkit;
 pub mod torrent;
+pub mod youtube;
