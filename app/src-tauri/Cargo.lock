@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "anydl"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "arboard",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "anydl-app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anydl",
  "anyhow",

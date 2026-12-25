@@ -1,6 +1,6 @@
 [package]
 name = "anydl-app"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 description = "anydl desktop download manager"
 license = "MIT"

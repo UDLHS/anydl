@@ -83,6 +83,12 @@ A local server plays Moodle: it labels a notebook as a web page, answers the fir
 
 A separate copy of the app was driven through its real window: the notebook, a login page saved as `.html`, and a 16 MB PDF from a GitHub preview link, each matching its SHA-256. Not checked: a signed-in Moodle page through the extension, and pages that build their content with JavaScript (anydl saves the HTML the server sends, as IDM does).
 
+### Faster YouTube lookup (0.1.8)
+
+Unit tests cover which links count as a single video, reading a video page, and leaving login, live, consent and damaged pages to yt-dlp. 72 engine tests, 19 app tests and 38 Node tests pass. One more test reads real pages and only runs on request.
+
+A separate copy of the app was driven through its real window with a 42-second video, on a slow connection: Download File Info was ready after 1.1 s and 0.8 s, against 20.5 s and 9.8 s with the previous version. Title, length and sizes matched yt-dlp's own answer, and the 1080p download finished with picture and sound. Four other public links were read directly: three videos in 1.1 to 2.1 s, and a link to a video that doesn't exist was left to yt-dlp. Not checked in the window: live, private and age-restricted videos, and Shorts.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

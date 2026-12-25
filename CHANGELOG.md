@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8 (2026-12-25)
 
 - **A pasted YouTube link opens Download File Info much sooner.** anydl used to run yt-dlp's full lookup just to show the title and qualities, and then again for the download. It now reads them from the video page with one request. Playlists, live, private and age-restricted videos are still looked up by yt-dlp.
 - Preview thumbnails are no longer listed as extra low qualities such as 90p, 45p and 27p.
