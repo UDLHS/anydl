@@ -1,4 +1,4 @@
-package io.github.udlhs.anydl.test
+package io.github.udlhs.anydl
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background

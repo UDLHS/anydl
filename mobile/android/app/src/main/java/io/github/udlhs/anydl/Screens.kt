@@ -1,4 +1,4 @@
-package io.github.udlhs.anydl.test
+package io.github.udlhs.anydl
 
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility

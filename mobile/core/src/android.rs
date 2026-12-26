@@ -13,7 +13,7 @@ static CORE: OnceLock<Core> = OnceLock::new();
 /// `files`: the app's private folder. `out`: where finished files go.
 /// `work`: a folder for the parts of a video. Returns an error text or "".
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_udlhs_anydl_test_Engine_start<'a>(
+pub extern "system" fn Java_io_github_udlhs_anydl_Engine_start<'a>(
     mut env: EnvUnowned<'a>,
     _class: JClass<'a>,
     context: JObject<'a>,
@@ -43,7 +43,7 @@ pub extern "system" fn Java_io_github_udlhs_anydl_test_Engine_start<'a>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_udlhs_anydl_test_Engine_call<'a>(
+pub extern "system" fn Java_io_github_udlhs_anydl_Engine_call<'a>(
     mut env: EnvUnowned<'a>,
     _class: JClass<'a>,
     message: JString<'a>,

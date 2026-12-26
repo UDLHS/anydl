@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -8,13 +9,13 @@ plugins {
 }
 
 android {
-    namespace = "io.github.udlhs.anydl.test"
+    namespace = "io.github.udlhs.anydl"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        // A test app. The real app's ID is permanent, so it isn't used here.
-        applicationId = "io.github.udlhs.anydl.test"
+        // Permanent: Android sees another ID as another app.
+        applicationId = "io.github.udlhs.anydl"
         minSdk = 30
         targetSdk = 36
         versionCode = 1
@@ -22,7 +23,35 @@ android {
         // curl_cffi is published for 64-bit ARM Android only.
         ndk { abiFilters += "arm64-v8a" }
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        resValues = true
+    }
+    // The licences of everything inside, which Settings shows.
+    sourceSets["main"].assets.directories.add("../licenses")
+
+    // The key is not in the repository. This file, outside of it, says where
+    // it is: storeFile, storePassword, keyAlias and keyPassword.
+    val signing = providers.gradleProperty("anydl.signing").orNull?.let { path ->
+        val values = Properties().apply { file(path).inputStream().use(::load) }
+        signingConfigs.create("release") {
+            storeFile = file(values.getProperty("storeFile"))
+            storePassword = values.getProperty("storePassword")
+            keyAlias = values.getProperty("keyAlias")
+            keyPassword = values.getProperty("keyPassword")
+        }
+    }
+    buildTypes {
+        // Beside the real app, with its own list.
+        debug {
+            applicationIdSuffix = ".test"
+            resValue("string", "app_name", "anydl test")
+        }
+        release {
+            signingConfig = signing
+            resValue("string", "app_name", "anydl")
+        }
+    }
 }
 
 /** Builds mobile/core (the anydl engine and the download list) for the phone. */

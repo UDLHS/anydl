@@ -70,6 +70,10 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".LicencesActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".PlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"

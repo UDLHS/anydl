@@ -1,4 +1,4 @@
-package io.github.udlhs.anydl.test
+package io.github.udlhs.anydl
 
 import android.annotation.SuppressLint
 import android.app.NotificationManager
@@ -143,6 +143,7 @@ fun SettingsScreen(back: () -> Unit) {
                         null
                     },
                     { Choice("Video site support", "Updates itself, because sites change", if (Updates.busy) "Checking" else Updates.version.ifEmpty { "Check" }) { Updates.now() } },
+                    { Choice("Licences", "What anydl is made of", "Show") { context.startActivity(Intent(context, LicencesActivity::class.java)) } },
                     { Choice("Clear the finished list", "Your files stay on the phone", "Clear") { clear(context) } },
                 )
                 val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }

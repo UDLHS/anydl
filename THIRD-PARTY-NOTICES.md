@@ -2,6 +2,10 @@
 
 anydl's own code is under the MIT License (see [LICENSE](LICENSE)).
 
+## Inside the Android app
+
+Settings, Licences shows everything in it. The same lists are in [mobile/android/licenses/](mobile/android/licenses/).
+
 ## Inside the installer
 
 The app is built on open-source Rust libraries, among them Tauri, tokio, reqwest, librqbit, serde and clap. Every library, its version, its license text and a link to its source code are listed in [licenses/rust.html](licenses/rust.html), which is also installed in anydl's `licenses` folder.

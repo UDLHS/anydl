@@ -1,4 +1,4 @@
-package io.github.udlhs.anydl.test
+package io.github.udlhs.anydl
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
