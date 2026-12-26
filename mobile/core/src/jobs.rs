@@ -1,3 +1,4 @@
+use crate::pieces::{self, Pieces};
 use anydl::{
     auth::Credentials,
     engine::{self, Global, Live, Options, RateLimiter},
@@ -63,6 +64,9 @@ struct Part {
     cookies: Option<String>,
     #[serde(default)]
     chunk: Option<u64>,
+    /// None: one plain file.
+    #[serde(default)]
+    pieces: Option<Pieces>,
     #[serde(default)]
     size: u64,
     /// The finished file.
@@ -101,6 +105,23 @@ struct Job {
     /// The progress strip as it was when the download stopped.
     #[serde(default)]
     strip: Vec<u8>,
+}
+
+impl Job {
+    /// The app has to turn the parts into one file.
+    fn joined(&self) -> bool {
+        self.kind == Kind::Media && (self.parts.len() == 2 || self.parts.iter().any(|p| p.pieces.is_some()))
+    }
+
+    /// The size of everything, now that the part being fetched says `total`.
+    fn expected(&self, before: u64, total: u64) -> u64 {
+        if self.parts.iter().all(|p| p.pieces.is_none()) {
+            return self.size.max(before + total);
+        }
+        // Only a guess for pieces, which gets better and may shrink.
+        let later: u64 = self.parts.iter().filter(|p| p.path.is_none()).skip(1).map(|p| p.size).sum();
+        before + total + later
+    }
 }
 
 /// What the phone is connected to, and what the user allows.
@@ -350,7 +371,7 @@ impl Core {
                 j.wifi = Some(false);
             }
             if matches!(j.state, State::Paused | State::Failed) {
-                merge = j.kind == Kind::Media && j.parts.len() == 2 && j.parts.iter().all(|p| p.path.is_some());
+                merge = j.joined() && j.parts.iter().all(|p| p.path.is_some());
                 j.state = if merge { State::Merging } else { State::Active };
                 j.error = None;
             }
@@ -440,7 +461,7 @@ impl Inner {
                     let total = l.total.load(SeqCst);
                     if total > 0 {
                         done = before + l.done.load(SeqCst);
-                        size = size.max(before + total);
+                        size = j.expected(before, total);
                     }
                 }
                 json!({
@@ -567,13 +588,14 @@ impl Inner {
             let mut again = false;
             let kept = self.change(id, |j| {
                 j.started |= reserved.is_some();
-                let size = j.size.max(live.total.load(SeqCst));
-                j.strip = strip(j, Some(&live), size);
                 let before: u64 = j.parts.iter().filter(|p| p.path.is_some()).map(|p| p.size).sum();
+                let total = live.total.load(SeqCst);
+                let size = if total > 0 { j.expected(before, total) } else { j.size };
+                j.strip = strip(j, Some(&live), size);
                 j.done = j.done.max(before);
-                if live.total.load(SeqCst) > 0 {
+                if total > 0 {
                     j.done = before + live.done.load(SeqCst);
-                    j.size = j.size.max(before + live.total.load(SeqCst));
+                    j.size = size;
                 }
                 match result {
                     Ok(Some(path)) => {
@@ -626,7 +648,7 @@ impl Inner {
         }
     }
 
-    /// The finished file, or None when the app has to join two parts.
+    /// The finished file, or None when the app has to join the parts.
     async fn attempt(&self, job: &mut Job, live: &Arc<Live>) -> Result<Option<PathBuf>> {
         live.set_stage("Waiting");
         let _turn = tokio::select! {
@@ -722,17 +744,18 @@ impl Inner {
     }
 
     async fn media(&self, job: &mut Job, live: &Arc<Live>) -> Result<Option<PathBuf>> {
-        let joined = job.parts.len() == 2;
+        let joined = job.joined();
+        let both = job.parts.len() == 2;
         for i in 0..job.parts.len() {
             if job.parts[i].path.is_some() {
                 continue;
             }
-            live.set_stage(match (joined, i) {
+            live.set_stage(match (both, i) {
                 (false, _) => "Downloading",
                 (true, 0) => "Downloading video",
                 (true, _) => "Downloading sound",
             });
-            // Two parts are joined later, so they stay out of the user's folder.
+            // What is joined later stays out of the user's folder, so it isn't seen there half done.
             let (dir, name) = if joined {
                 (self.work.join(job.id.to_string()), format!("{i}.{}", probe::sanitize_filename(&job.parts[i].ext)))
             } else {
@@ -811,6 +834,12 @@ impl Inner {
         let credentials = Credentials::take_from(&mut headers)
             .merge(&part.cookies.as_deref().map(|c| Credentials::from_set_cookie_list(c, &link)).unwrap_or_default());
         let agent = headers.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or(BROWSER).to_string();
+        if let Some(list) = &part.pieces {
+            let source = pieces::Source {
+                link: &link, pieces: list, headers, credentials, agent: &agent, size: part.size, at_once: self.connections.load(SeqCst),
+            };
+            return pieces::download(&source, &dir.join(name), &self.global, live).await;
+        }
         let client = engine::make_client(&agent, None)?;
         let info = probe::probe_auth(&client, &part.url, &headers, &credentials, &agent)
             .await
@@ -930,7 +959,7 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     unreachable!()
 }
 
-async fn cancelled(live: &Live) {
+pub(crate) async fn cancelled(live: &Live) {
     while !live.cancelled() {
         tokio::time::sleep(Duration::from_millis(75)).await;
     }

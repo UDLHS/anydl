@@ -101,7 +101,7 @@ def _plain(text):
     def has(*words):
         return any(word in low for word in words)
 
-    if has("copy-protected", "small pieces"):
+    if has("copy-protected", "live stream", "a way anydl can't"):
         return text
     if has("drm"):
         return "This video is copy-protected, and anydl doesn't break that."
@@ -121,6 +121,8 @@ def _plain(text):
 def _describe(info, url):
     if info.get("_has_drm"):
         raise ValueError("This video is copy-protected, and anydl doesn't break that.")
+    if info.get("live_status") in ("is_live", "is_upcoming") or info.get("is_live"):
+        raise ValueError("This is a live stream. anydl can download it when it has ended.")
     title = " ".join((info.get("title") or "").split()) or "video"
     found = {
         "source": info.get("webpage_url") or url,
@@ -132,7 +134,7 @@ def _describe(info, url):
         return {**found, "kind": "photos", "parts": _pictures(info), "thumb": info["pictures"][0]}
     options = _options(info)
     if not options:
-        raise ValueError("This site only sends the video in small pieces, which anydl can't download on a phone yet.")
+        raise ValueError("This site sends the video in a way anydl can't download yet.")
     return {**found, "kind": "media", "options": options, "thumb": _thumb(info)}
 
 
@@ -150,27 +152,54 @@ def _thumb(info):
     return min(known, key=lambda t: t["width"])["url"] if known else info.get("thumbnail")
 
 
+def _pieces(f):
+    """How the engine gets a video that comes as many small files: "playlist"
+    (HLS), or the links (DASH). None if it can't.
+    """
+    # Rare extras that only yt-dlp's own downloader knows.
+    if f.get("hls_aes") or f.get("extra_param_to_segment_url"):
+        return None
+    protocol = f.get("protocol") or ""
+    if protocol in ("m3u8", "m3u8_native"):
+        return "playlist"
+    fragments = f.get("fragments")
+    if protocol != "http_dash_segments" or not isinstance(fragments, list) or not fragments:
+        return None
+    base = f.get("fragment_base_url") or f["url"]
+    return {"list": [p.get("url") or urllib.parse.urljoin(base, p["path"]) for p in fragments]}
+
+
 def _options(info):
     """One choice per picture size, best first, then the sound alone.
 
-    Plain files only: the engine fetches them. Android joins H.264 with AAC,
-    so video without sound counts only in those formats.
+    Android puts H.264 or H.265 and AAC into an MP4, so video without sound,
+    and video in pieces, counts only in those formats.
     """
-    formats = [
-        f for f in info.get("formats") or [info]
-        if f.get("url") and not f.get("has_drm")
-        and (f.get("protocol") or urllib.parse.urlparse(f["url"]).scheme) in ("http", "https")
-    ]
+    formats = []
+    for f in info.get("formats") or [info]:
+        if not f.get("url") or f.get("has_drm"):
+            continue
+        plain = (f.get("protocol") or urllib.parse.urlparse(f["url"]).scheme) in ("http", "https")
+        pieces = None if plain else _pieces(f)
+        if plain or pieces and f.get("ext") in ("mp4", "m4a"):
+            formats.append({**f, "pieces": pieces})
     seconds = info.get("duration") or 0
 
     def h264(f):
         return (f.get("vcodec") or "").startswith(("avc", "h264"))
 
+    def fits(f):
+        """Whether Android can put it into an MP4. Unknown ones get a chance."""
+        return (f.get("vcodec") or "avc").startswith(("avc", "h264", "hvc", "hev", "h265", "none")) \
+            and (f.get("acodec") or "mp4a").startswith(("mp4a", "aac", "none"))
+
     def size(f):
-        return int(f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or 0) * 125 * seconds)
+        # Sound in pieces often comes without its size. It is about this.
+        rate = f.get("tbr") or (128 if f["pieces"] and f.get("vcodec") == "none" else 0)
+        return int(f.get("filesize") or f.get("filesize_approx") or rate * 125 * seconds)
 
     def part(f):
-        return {
+        found = {
             "url": f["url"],
             "ext": f.get("ext") or "mp4",
             "headers": f.get("http_headers") or {},
@@ -178,21 +207,25 @@ def _options(info):
             "chunk": (f.get("downloader_options") or {}).get("http_chunk_size"),
             "size": size(f),
         }
+        return {**found, "pieces": f["pieces"]} if f["pieces"] else found
 
-    # yt-dlp lists the best last.
-    sounds = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") != "none" and f.get("ext") == "m4a"]
-    sound = sounds[-1] if sounds else None
+    # yt-dlp lists the best last. A plain file is quicker than pieces.
+    sounds = [
+        f for f in formats if f.get("vcodec") == "none" and f.get("acodec") != "none"
+        and (fits(f) if f["pieces"] else f.get("ext") == "m4a")
+    ]
+    sound = max(enumerate(sounds), key=lambda s: (not s[1]["pieces"], s[0]))[1] if sounds else None
     best = {}
     for f in formats:
         if f.get("vcodec") == "none" or f.get("ext") in ("mhtml", "jpg", "jpeg", "png", "webp"):
             continue
         alone = f.get("acodec") == "none"
-        if alone and not (h264(f) and f.get("ext") == "mp4"):
+        if f["pieces"] and not fits(f) or not f["pieces"] and alone and not (h264(f) and f.get("ext") == "mp4"):
             continue
         # Upright videos are named by their width, as everywhere else.
         lines = min((n for n in (f.get("height"), f.get("width")) if n), default=0)
         # H.264 plays on every phone; between equals the later one is better.
-        rank = (h264(f), not (alone and not sound))
+        rank = (h264(f), not (alone and not sound), not f["pieces"])
         if lines not in best or rank >= best[lines][0]:
             best[lines] = (rank, [f, sound] if alone and sound else [f])
     if len(best) > 1:
@@ -203,7 +236,7 @@ def _options(info):
         options.append({
             "label": f"{lines}p" if lines else "Video",
             "lines": lines,
-            "ext": "mp4" if len(chosen) == 2 else chosen[0].get("ext") or "mp4",
+            "ext": "mp4" if len(chosen) == 2 or chosen[0]["pieces"] else chosen[0].get("ext") or "mp4",
             "size": sum(sizes) if all(sizes) else 0,
             "parts": [part(f) for f in chosen],
         })

@@ -237,6 +237,96 @@ fn a_video_in_two_parts_waits_for_the_app_to_join_it() {
     assert!(!Path::new(parts[0]).exists(), "parts were left behind");
 }
 
+/// A video in 12 pieces, encrypted, and served from links that change with
+/// every playlist. `/slow…` can be paused; the third piece fails once.
+#[test]
+fn a_video_in_pieces_is_put_together_and_continues() {
+    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    let plain: Vec<Vec<u8>> = (0..12).map(|i| pattern(i, 300_000 + i as usize * 7)).collect();
+    let whole: Vec<u8> = plain.concat();
+    let (key, asked, failed) = ([7u8; 16], std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+    let web = serve(move |r| {
+        assert_eq!(r.header("referer"), Some("http://example.org/"));
+        let path = r.path().to_string();
+        if path.ends_with(".m3u8") {
+            let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let slow = if path.starts_with("/slow") { "slow" } else { "fast" };
+            let list: String = (0..12).map(|i| format!("#EXTINF:4,\n{slow}{i}.ts?token={n}\n")).collect();
+            let list = format!("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key\"\n{list}#EXT-X-ENDLIST\n");
+            return Resp { body: list.into_bytes(), ..Resp::new(200) };
+        }
+        if path == "/key" {
+            return Resp { body: key.to_vec(), ..Resp::new(200) };
+        }
+        let i: usize = path[5..].trim_end_matches(".ts").parse().unwrap();
+        if i == 2 && !failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Resp::new(503);
+        }
+        let iv = (i as u128).to_be_bytes();
+        let body = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(&plain[i]);
+        let answer = Resp { body, ..Resp::new(200) };
+        if path.starts_with("/slow") { answer.paced(16 << 10, Duration::from_millis(60)) } else { answer }
+    });
+    let phone = Phone::new();
+    let core = phone.open();
+    let add = |link: String| {
+        ask(&core, json!({"do": "add", "kind": "media", "source": "https://example.org/v", "name": "clip.mp4", "size": 9_000_000,
+            "parts": [{"url": link, "ext": "ts", "headers": {"Referer": "http://example.org/"}, "size": 9_000_000, "pieces": "playlist"}]}))
+    };
+    let file = |job: &Value| {
+        assert_eq!(job["parts"].as_array().unwrap().len(), 1);
+        std::path::PathBuf::from(job["parts"][0].as_str().unwrap())
+    };
+    add(web.url("/fast.m3u8"));
+    let job = state(&core, "merging");
+    assert_eq!(hash(&file(&job)), sha256(&whole));
+    assert_eq!(job["size"].as_u64(), Some(whole.len() as u64), "the guess stayed");
+    assert!(!phone.out("clip.mp4").exists());
+
+    let before = web.requests().len();
+    let id = add(web.url("/slow.m3u8"));
+    wait(&core, "some pieces", |j| j["done"].as_u64() > Some(1_500_000));
+    ask(&core, json!({"do": "pause", "id": id}));
+    let job = state(&core, "paused");
+    assert!(job["done"].as_u64() < job["size"].as_u64());
+    // Whatever was still on its way gets logged first.
+    std::thread::sleep(Duration::from_millis(300));
+    let first_run: Vec<String> = web.requests()[before..].iter().map(|r| r.path().to_string()).collect();
+    ask(&core, json!({"do": "resume", "id": id}));
+    let job = state(&core, "merging");
+    assert_eq!(hash(&file(&job)), sha256(&whole));
+    let second: Vec<String> = web.requests()[before + first_run.len()..].iter().map(|r| r.path().to_string()).collect();
+    assert!(!second.contains(&"/slow0.ts".to_string()), "started over: {second:?}");
+    let old: Vec<_> = web.requests()[before + first_run.len()..].iter().filter(|r| r.path().ends_with(".ts") && r.query() != "token=2").cloned().collect();
+    assert!(old.is_empty(), "old links were used: {old:?}");
+
+    // Removing takes the pieces along.
+    let folder = file(&job).parent().unwrap().to_path_buf();
+    ask(&core, json!({"do": "remove", "id": id}));
+    assert!(!folder.exists());
+}
+
+/// Separate picture and sound, each as a list of links (DASH).
+#[test]
+fn listed_pieces_and_a_dead_one() {
+    let web = serve(|r| match r.path() {
+        "/v/gone" => Resp::new(404),
+        p => Resp { body: p.repeat(1000).into_bytes(), ..Resp::new(200) },
+    });
+    let phone = Phone::new();
+    let core = phone.open();
+    let part = |list: &[&str]| json!({"url": web.url("/v/"), "ext": "mp4", "size": 5000, "pieces": {"list": list}});
+    let add = |parts: Vec<Value>| ask(&core, json!({"do": "add", "kind": "media", "source": "https://example.org/v", "name": "c.mp4", "parts": parts}));
+    add(vec![part(&["init", "1", "/x/2"]), part(&["a"])]);
+    let job = state(&core, "merging");
+    let read = |i: usize| std::fs::read_to_string(job["parts"][i].as_str().unwrap()).unwrap();
+    assert_eq!(read(0), ["/v/init", "/v/1", "/x/2"].map(|p| p.repeat(1000)).concat());
+    assert_eq!(read(1), "/v/a".repeat(1000));
+
+    add(vec![part(&["init", "gone"])]);
+    assert!(state(&core, "failed")["error"].as_str().unwrap().contains("no longer works"));
+}
+
 #[test]
 fn pictures_go_into_their_own_folder() {
     let (web, phone) = (files(200 << 10), Phone::new());

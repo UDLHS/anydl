@@ -4,5 +4,6 @@
 #[cfg(target_os = "android")]
 mod android;
 mod jobs;
+mod pieces;
 
 pub use jobs::Core;

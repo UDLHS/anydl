@@ -11,8 +11,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+aes = "0.8"
 anydl = { path = "../../engine" }
 anyhow = "1"
+cbc = { version = "0.1", features = ["std"] }
+futures-util = "0.3"
 indicatif = "0.17"
 reqwest = { version = "0.12", default-features = false }
 serde = { version = "1", features = ["derive"] }
