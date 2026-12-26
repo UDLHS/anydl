@@ -1,0 +1,13 @@
+# Installed with --no-deps, so everything needed must be listed here.
+# Keep GPL packages out (gallery-dl, mutagen): anydl is MIT.
+yt-dlp==2026.12.12
+yt-dlp-ejs==0.9.0
+certifi==2026.11.20
+
+# Lets yt-dlp look like a real browser, which TikTok and others require.
+# 0.17 needs cffi 2.1.1, and Chaquopy's newest cffi for Python 3.13 is 1.17.1.
+# 0.16.1 asks for cffi 2.0, but works with 1.17.1 on Windows.
+curl_cffi==0.16.1
+cffi==1.17.1
+chaquopy-libffi
+pycparser

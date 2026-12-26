@@ -1,0 +1,226 @@
+"""Finds the video or pictures behind a page. The engine downloads them."""
+
+import importlib.util
+import io
+import json
+import os.path
+import urllib.parse
+
+import yt_dlp
+from yt_dlp.extractor.tiktok import TikTokBaseIE
+
+
+class TikTokPhotoIE(TikTokBaseIE):
+    """Picture posts, which yt-dlp doesn't support. It does fetch their data."""
+
+    IE_NAME = "tiktok:photo"
+    _VALID_URL = r"https?://(?:www\.)?tiktok\.com/@(?P<user>[\w.-]*)/photo/(?P<id>\d+)"
+
+    def _real_extract(self, url):
+        user, post_id = self._match_valid_url(url).group("user", "id")
+        post, status = self._extract_web_data_and_status(self._create_url(user, post_id), post_id)
+        images = ((post or {}).get("imagePost") or {}).get("images") or []
+        links = [((i.get("imageURL") or {}).get("urlList") or [None])[0] for i in images]
+        links = [link for link in links if link]
+        if not links:
+            raise yt_dlp.utils.ExtractorError(
+                f"TikTok didn't show the pictures of this post (status {status}). It may be private.", expected=True)
+        return {
+            "id": post_id,
+            "title": (post.get("desc") or "").strip() or f"TikTok {user} {post_id}",
+            "url": links[0],
+            "ext": "jpeg",
+            "http_headers": {"Referer": "https://www.tiktok.com/"},
+            "pictures": links,
+            "uploader": user,
+        }
+
+
+class _Log:
+    def debug(self, message):
+        pass
+
+    warning = error = debug
+
+
+def look_up(url, cookies=""):
+    """JSON for the app: what was found and in which qualities, or an error.
+
+    `cookies`: the user's sign-ins as a cookies.txt. yt-dlp sends each one only
+    to the site it belongs to.
+    """
+    options = {
+        "logger": _Log(),
+        # Only the list of formats matters; the app picks one.
+        "format": "b/bv/ba",
+        "noplaylist": True,
+        "socket_timeout": 20,
+        "cachedir": False,
+        # The first video of a profile or playlist, until lists are supported.
+        "playlist_items": "1",
+    }
+    if cookies:
+        options["cookiefile"] = io.StringIO("# Netscape HTTP Cookie File\n" + cookies)
+    try:
+        with yt_dlp.YoutubeDL(options, auto_init=False) as ydl:
+            # Ours first: the list ends with one that accepts every address.
+            ydl.add_info_extractor(TikTokPhotoIE())
+            ydl.add_default_info_extractors()
+            info = ydl.extract_info(url, download=False)
+        entries = [e for e in info.get("entries") or [] if e]
+        return json.dumps(_describe(entries[0] if entries else info, url))
+    except Exception as error:
+        plain = _plain(str(error))
+        return json.dumps({
+            "error": plain, "details": str(error)[:600], "sign_in": plain == SIGN_IN,
+            # The site may have changed, which a newer yt-dlp can know about.
+            "outdated": plain == UNKNOWN,
+        })
+
+
+def try_out():
+    """Raises if this yt-dlp doesn't fit. Without the internet."""
+    with yt_dlp.YoutubeDL({"logger": _Log(), "cachedir": False}, auto_init=False) as ydl:
+        ydl.add_info_extractor(TikTokPhotoIE())
+        ydl.add_default_info_extractors()
+        # yt-dlp only works with some versions of curl_cffi, which TikTok needs.
+        if importlib.util.find_spec("curl_cffi") and not ydl._get_available_impersonate_targets():
+            raise ImportError("this yt-dlp can't use curl_cffi")
+    for name in ("_extract_web_data_and_status", "_create_url"):
+        getattr(TikTokPhotoIE, name)
+
+
+SIGN_IN = "The site only shows this to people who are signed in."
+UNKNOWN = "The site didn't give the video. Try again in a moment."
+
+
+def _plain(text):
+    """yt-dlp's errors are for programmers. These are for everybody."""
+    low = text.lower()
+
+    def has(*words):
+        return any(word in low for word in words)
+
+    if has("copy-protected", "small pieces"):
+        return text
+    if has("drm"):
+        return "This video is copy-protected, and anydl doesn't break that."
+    if has("getaddrinfo", "timed out", "connection", "unreachable", "network", "resolve host"):
+        return "Couldn't reach the site. Check your internet and try again."
+    if has("private", "log in", "login", "logged-in", "logged in", "sign in", "cookies", "permission", "authentication"):
+        return SIGN_IN
+    if has("unsupported url"):
+        return "There is no video or file at this link."
+    if has("no video", "no formats", "no media"):
+        return "There is no video in this post."
+    if has("not available", "unavailable", "removed", "deleted", "404"):
+        return "This was removed, or it isn't available in your country."
+    return UNKNOWN
+
+
+def _describe(info, url):
+    if info.get("_has_drm"):
+        raise ValueError("This video is copy-protected, and anydl doesn't break that.")
+    title = " ".join((info.get("title") or "").split()) or "video"
+    found = {
+        "source": info.get("webpage_url") or url,
+        "name": title[:100].strip(),
+        "site": _site(info),
+        "length": int(info.get("duration") or 0),
+    }
+    if info.get("pictures"):
+        return {**found, "kind": "photos", "parts": _pictures(info), "thumb": info["pictures"][0]}
+    options = _options(info)
+    if not options:
+        raise ValueError("This site only sends the video in small pieces, which anydl can't download on a phone yet.")
+    return {**found, "kind": "media", "options": options, "thumb": _thumb(info)}
+
+
+def _site(info):
+    name = info.get("extractor_key") or ""
+    if name == "Generic":
+        host = urllib.parse.urlparse(info.get("webpage_url") or "").hostname or ""
+        return host.removeprefix("www.")
+    return {"Youtube": "YouTube", "Twitter": "X"}.get(name) or info.get("extractor", name).split(":")[0].replace("tiktok", "TikTok")
+
+
+def _thumb(info):
+    """Big enough for the app, small enough for mobile data."""
+    known = [t for t in info.get("thumbnails") or [] if t.get("url") and 300 <= (t.get("width") or 0) <= 800]
+    return min(known, key=lambda t: t["width"])["url"] if known else info.get("thumbnail")
+
+
+def _options(info):
+    """One choice per picture size, best first, then the sound alone.
+
+    Plain files only: the engine fetches them. Android joins H.264 with AAC,
+    so video without sound counts only in those formats.
+    """
+    formats = [
+        f for f in info.get("formats") or [info]
+        if f.get("url") and not f.get("has_drm")
+        and (f.get("protocol") or urllib.parse.urlparse(f["url"]).scheme) in ("http", "https")
+    ]
+    seconds = info.get("duration") or 0
+
+    def h264(f):
+        return (f.get("vcodec") or "").startswith(("avc", "h264"))
+
+    def size(f):
+        return int(f.get("filesize") or f.get("filesize_approx") or (f.get("tbr") or 0) * 125 * seconds)
+
+    def part(f):
+        return {
+            "url": f["url"],
+            "ext": f.get("ext") or "mp4",
+            "headers": f.get("http_headers") or {},
+            "cookies": f.get("cookies"),
+            "chunk": (f.get("downloader_options") or {}).get("http_chunk_size"),
+            "size": size(f),
+        }
+
+    # yt-dlp lists the best last.
+    sounds = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") != "none" and f.get("ext") == "m4a"]
+    sound = sounds[-1] if sounds else None
+    best = {}
+    for f in formats:
+        if f.get("vcodec") == "none" or f.get("ext") in ("mhtml", "jpg", "jpeg", "png", "webp"):
+            continue
+        alone = f.get("acodec") == "none"
+        if alone and not (h264(f) and f.get("ext") == "mp4"):
+            continue
+        # Upright videos are named by their width, as everywhere else.
+        lines = min((n for n in (f.get("height"), f.get("width")) if n), default=0)
+        # H.264 plays on every phone; between equals the later one is better.
+        rank = (h264(f), not (alone and not sound))
+        if lines not in best or rank >= best[lines][0]:
+            best[lines] = (rank, [f, sound] if alone and sound else [f])
+    if len(best) > 1:
+        best.pop(0, None)
+    options = []
+    for lines, (_, chosen) in sorted(best.items(), reverse=True):
+        sizes = [size(f) for f in chosen]
+        options.append({
+            "label": f"{lines}p" if lines else "Video",
+            "lines": lines,
+            "ext": "mp4" if len(chosen) == 2 else chosen[0].get("ext") or "mp4",
+            "size": sum(sizes) if all(sizes) else 0,
+            "parts": [part(f) for f in chosen],
+        })
+    if sound:
+        options.append({
+            "label": "Sound only", "lines": -1, "ext": "m4a", "size": size(sound), "parts": [part(sound)],
+        })
+    return options
+
+
+def _pictures(info):
+    parts = []
+    for link in info["pictures"]:
+        ext = os.path.splitext(urllib.parse.urlparse(link).path)[1].lstrip(".").lower()
+        parts.append({
+            "url": link,
+            "ext": ext if ext in ("jpg", "jpeg", "png", "webp", "heic") else "jpeg",
+            "headers": info.get("http_headers") or {},
+        })
+    return parts

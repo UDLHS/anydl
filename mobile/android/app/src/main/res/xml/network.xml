@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Many download links and some school sites are still plain http. Without
+     this file, the one inside rustls-platform-verifier would forbid them. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

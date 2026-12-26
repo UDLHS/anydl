@@ -39,6 +39,7 @@ The installer isn't code-signed yet. [Getting started](docs/getting-started.md) 
 | [`engine/`](engine/) | Download engine and command-line tool, in Rust |
 | [`app/`](app/) | Desktop app, built with Tauri 2 |
 | [`extension/`](extension/) | Browser extension (Manifest V3) |
+| [`mobile/`](mobile/) | Android version. Works, but isn't released yet |
 | [`tests/`](tests/) | Browser handover and crash recovery tests |
 | [`bench/`](bench/) | Speed comparisons with curl, aria2 and IDM |
 | [`docs/development/`](docs/development/) | Research notes and the 0.1.2 engineering review |
