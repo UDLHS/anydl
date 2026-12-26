@@ -1,6 +1,13 @@
 # anydl for Android
 
-The mobile version of anydl: share a link from any app, pick a quality, and it downloads in the background. It isn't released yet; you have to build it.
+The mobile version of anydl: share a link from any app, pick a quality, and it downloads in the background.
+
+## Install
+
+1. On the phone, download `anydl-mobile-….apk` from the [mobile releases](https://github.com/UDLHS/anydl/releases?q=mobile). It needs Android 11 or newer and a 64-bit ARM processor, which nearly every phone since 2018 has.
+2. Open it. Android asks once whether your browser may install apps.
+
+Updates aren't automatic: get the newer APK and open it. Your list and settings stay.
 
 The research behind it is in [mobile-research.md](../docs/development/mobile-research.md).
 
@@ -73,12 +80,22 @@ What it does:
 
 What it can't do yet:
 
-- Videos that a site sends in small pieces (HLS and DASH), such as Dailymotion.
+- Live streams, before they have ended.
 - More than 1080p on YouTube, and MP3.
 - Continuing a video after its link has expired. Share it again.
 - Playlists, and photos outside TikTok.
 - YouTube videos that need a sign-in: Google doesn't allow signing in inside other apps. "Continue with Google" on other sites fails for the same reason.
 - Save to another folder.
+
+### Videos in small pieces
+
+Dailymotion, TED, Bluesky and many others send a video as hundreds of small files (HLS or DASH).
+
+- [`pieces.rs`](core/src/pieces.rs) reads the playlist, fetches four pieces at once and writes them one after another. AES-128 is undone with the key the site hands to every player. Copy-protected video (DRM) is refused.
+- A pause or a crash costs the pieces that were on their way, at most four.
+- [`Muxer.kt`](android/app/src/main/java/io/github/udlhs/anydl/Muxer.kt) then makes one MP4 without re-encoding. It reads with Media3, because Android's own reader loses a picture at the end of every TS piece.
+- The size is a guess until the end.
+- A plain file is preferred when a site has both.
 
 ### Sign-ins
 
@@ -110,11 +127,14 @@ Checked on a TECNO POVA 5 (Android 14):
 | Login pages of Facebook, Instagram, X and TikTok | Open. Nobody has signed in to them yet |
 | Player: video, Sinhala subtitles, music in the background | Works. For AC-3 sound it offers another player |
 | yt-dlp updating from 2026.12.6 to 2026.12.12, then YouTube and TikTok | Works in under 9 seconds; lookups are as fast as before |
+| Videos in pieces: TS, encrypted, MP4, DASH with separate sound, and a clock that restarts | Pictures and sound identical to the originals |
+| The same, app killed halfway | Only the missing pieces were fetched; identical |
+| Dailymotion, 288p | Downloaded |
 | Speed limit of 1 MB/s | 21 MB in about 22 seconds |
 | Torrent, 680 MB from one PC over USB | Whole, with a pause; all files identical |
 | Both kinds of Remove, Clear, and Undo | Only the download's own files go |
 
-The app ID is still `io.github.udlhs.anydl.test`. Pick the real one before the first release: it can't be changed later.
+The app ID is `io.github.udlhs.anydl` and can't be changed any more. Debug builds add `.test`, so they sit beside the real app as "anydl test".
 
 You need Android Studio with SDK 36 and NDK 28.2.13676358, Python 3.13, and Rust with the Android target:
 
@@ -136,12 +156,26 @@ cd mobile/core
 cargo test
 ```
 
-So does the yt-dlp update, with a pretend PyPI. It needs Python 3.13 with yt-dlp and curl_cffi:
+So do the choice of formats and the yt-dlp update, with a pretend PyPI. They need Python 3.13 with yt-dlp and curl_cffi:
 
 ```powershell
 pip install yt-dlp curl_cffi==0.16.1
 python -m unittest discover mobile/android/tests
 ```
+
+## Making a release
+
+1. Raise `versionCode` and `versionName` in [`build.gradle.kts`](android/app/build.gradle.kts).
+2. If libraries changed, write the licence lists again: see [`about.toml`](android/about.toml) and [`licenses.py`](android/licenses.py).
+3. Build with the signing key. It is not in the repository, and without it Android refuses the update:
+
+   ```powershell
+   cd mobile/android
+   ./gradlew.bat :app:assembleRelease "-Panydl.signing=PATH\signing.properties"
+   ```
+
+4. Install it over the last release on a phone and try a download.
+5. Tag it `mobile-v…` and publish the APK with its SHA-256. Use `gh release create --latest=false`: the desktop download link points to the latest release.
 
 ## Testing on a phone
 
@@ -158,6 +192,5 @@ It prints two ports. Run `adb reverse` for both, then open the printed link in a
 ## Next steps
 
 1. On a real phone: a whole public torrent on Wi-Fi, and several hours with the screen off.
-2. Videos sent in small pieces.
-3. A JavaScript runtime (QuickJS) for YouTube. 1080p was found without one, but yt-dlp warns that this is going away.
-4. Sign in to a real site, such as a university or Facebook, and download something private.
+2. A JavaScript runtime (QuickJS) for YouTube. 1080p was found without one, but yt-dlp warns that this is going away.
+3. Sign in to a real site, such as a university or Facebook, and download something private.
