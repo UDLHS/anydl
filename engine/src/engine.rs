@@ -96,6 +96,9 @@ pub struct Live {
     pub conns: AtomicUsize,
     /// Each range as [start, end, pos].
     pub segs: Mutex<Vec<[u64; 3]>>,
+    /// Torrents: how full each stretch of the picked files is, in percent.
+    /// Pieces arrive in any order, which `segs` can't show.
+    pub pieces: Mutex<Vec<u8>>,
     /// What's happening, e.g. "Downloading video" or "Merging".
     pub stage: Mutex<String>,
     /// Set to pause: workers stop, progress is saved, download() returns [`Paused`].
@@ -173,24 +176,35 @@ impl Global {
 
 /// Token bucket shared by all connections of all downloads.
 pub struct RateLimiter {
-    rate: f64,
+    /// Bytes per second. 0 = no limit.
+    rate: AtomicU64,
     state: Mutex<(f64, Instant)>,
 }
 
 impl RateLimiter {
     pub fn new(bytes_per_sec: u64) -> Self {
-        RateLimiter { rate: bytes_per_sec.max(1) as f64, state: Mutex::new((0.0, Instant::now())) }
+        RateLimiter { rate: AtomicU64::new(bytes_per_sec), state: Mutex::new((0.0, Instant::now())) }
+    }
+
+    /// Change the limit of downloads that are already running. 0 = none.
+    pub fn set(&self, bytes_per_sec: u64) {
+        self.rate.store(bytes_per_sec, SeqCst);
+        *self.state.lock().unwrap() = (0.0, Instant::now());
     }
 
     pub async fn take(&self, n: usize) {
+        let rate = self.rate.load(SeqCst) as f64;
+        if rate == 0.0 {
+            return;
+        }
         let wait = {
             let mut s = self.state.lock().unwrap();
             let now = Instant::now();
-            s.0 = (s.0 + self.rate * now.duration_since(s.1).as_secs_f64()).min(self.rate / 4.0);
+            s.0 = (s.0 + rate * now.duration_since(s.1).as_secs_f64()).min(rate / 4.0);
             s.1 = now;
             s.0 -= n as f64;
             if s.0 < 0.0 {
-                Duration::from_secs_f64(-s.0 / self.rate)
+                Duration::from_secs_f64(-s.0 / rate)
             } else {
                 Duration::ZERO
             }
@@ -757,6 +771,18 @@ fn reservation_key(p: &Path) -> PathBuf {
     }
 }
 
+/// Lock a partial file against other programs. False: someone else has it.
+fn lock(file: &File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        // Android's shared storage has no locks. The app is one process there,
+        // and `reserved` already keeps its downloads apart.
+        Err(std::fs::TryLockError::Error(e)) if cfg!(target_os = "android") && e.kind() == std::io::ErrorKind::Unsupported => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 // Keep the part locked through verification and publication. Never truncate a
 // pre-existing file merely because its name looks like one of our partials.
 fn claim(dir: &Path, name: &str, info: &ProbeInfo, owner: Option<&str>) -> Result<(Reservation, File, Option<Meta>)> {
@@ -777,10 +803,8 @@ fn claim(dir: &Path, name: &str, info: &ProbeInfo, owner: Option<&str>) -> Resul
                 continue;
             }
             let file = OpenOptions::new().read(true).write(true).open(&part)?;
-            match file.try_lock() {
-                Ok(()) => (),
-                Err(std::fs::TryLockError::WouldBlock) => continue,
-                Err(e) => return Err(e.into()),
+            if !lock(&file)? {
+                continue;
             }
             let Some(m) = Meta::load(&side) else { continue };
             // Another download's partial (same link, other job) is not ours.
@@ -800,7 +824,9 @@ fn claim(dir: &Path, name: &str, info: &ProbeInfo, owner: Option<&str>) -> Resul
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             };
-            file.try_lock()?;
+            if !lock(&file)? {
+                continue;
+            }
             (file, None)
         };
         taken.insert(reservation_key(&path));
@@ -822,8 +848,21 @@ fn publish(part: &Path, dest: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(windows))]
 fn publish(part: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(part, dest)?;
-    std::fs::remove_file(part)
+    match std::fs::hard_link(part, dest) {
+        Ok(()) => std::fs::remove_file(part),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        // Shared storage on Android and FAT drives have no hard links.
+        Err(_) => rename_new(part, dest),
+    }
+}
+
+/// Rename without replacing a file that is already there.
+#[cfg(any(not(windows), test))]
+fn rename_new(part: &Path, dest: &Path) -> std::io::Result<()> {
+    if dest.try_exists()? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(part, dest)
 }
 
 pub fn style_bar(pb: &ProgressBar, total: Option<u64>) {
@@ -1634,5 +1673,19 @@ mod mirror_tests {
         assert!(!mirrors_allowed(&info("https://example.org/f.iso"), true), "authenticated download");
         assert!(!mirrors_allowed(&info("http://example.org/f.iso"), false));
         assert!(!mirrors_allowed(&info("https://example.org/get?id=1"), false));
+    }
+
+    #[test]
+    fn finishing_without_hard_links_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, dest) = (dir.path().join("a.anydl-part"), dir.path().join("a"));
+        std::fs::write(&part, "new").unwrap();
+        std::fs::write(&dest, "old").unwrap();
+        assert_eq!(rename_new(&part, &dest).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        std::fs::remove_file(&dest).unwrap();
+        rename_new(&part, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        assert!(!part.exists());
     }
 }
