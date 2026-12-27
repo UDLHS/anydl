@@ -97,7 +97,9 @@ fn open_tool_page(id: String, license: bool) {
 }
 
 /// Look at a link before downloading. `token` carries the browser's cookies
-/// and Referer; `fallbacks` are media URLs the extension saw on the page.
+/// and Referer; `fallbacks` are media URLs the extension saw on the page,
+/// `video` means the user pressed the button on a video, called `title`;
+/// `playing` is its own address, when it is a plain file.
 #[tauri::command]
 async fn inspect_link(
     app: tauri::AppHandle,
@@ -106,12 +108,34 @@ async fn inspect_link(
     token: Option<u64>,
     fallbacks: Option<Vec<String>>,
     without_tools: Option<bool>,
+    video: Option<bool>,
+    playing: Option<String>,
+    title: Option<String>,
 ) -> Result<inspect::LinkInfo, String> {
     let ext = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
     let session = bridge::cookie_session(&m.data_dir, ext.cookies.as_ref()).map_err(|e| e.to_string())?;
     let mut ext = ext;
     ext.cookies = session.as_ref().map(|p| p.to_path_buf());
     let skip = without_tools.unwrap_or(false);
+    let video = video.unwrap_or(false);
+    let sniffed = fallbacks.unwrap_or_default();
+    let page = ext.referer.clone().unwrap_or_else(|| url.clone());
+    let played = || inspect::played(&m, playing.as_deref(), &sniffed, &page, ext.cookies.as_ref(), ext.user_agent.as_deref(), skip, title.as_deref());
+    // A page of an unknown site: ask yt-dlp and look at what it plays together.
+    let unknown = video && url == page && !anydl::resolve::is_media_site(&url);
+    if unknown {
+        let (known, found) = tokio::join!(inspect::known(&m, &url, ext.cookies.as_ref()), played());
+        // yt-dlp's own support for a site is better than what we saw; its guess isn't.
+        let nothing = matches!(known, Ok(None));
+        let (guess, sure) = known.ok().flatten().map_or((None, None), |k| if k.site == "Generic" { (Some(k), None) } else { (None, Some(k)) });
+        if let Some(info) = sure.or(found).or(guess) {
+            return Ok(info);
+        }
+        // Nobody presses "Download this video" to save the page around it.
+        if nothing {
+            return Ok(inspect::no_video(&url));
+        }
+    }
     let mut info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
     // Failed like an outdated yt-dlp fails: update it and look again.
     if info.kind == "error"
@@ -120,16 +144,14 @@ async fn inspect_link(
     {
         info = inspect::inspect(&m, &url, ext.referer.as_deref(), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
     }
-    if info.kind != "error" {
-        return Ok(info);
-    }
-    // The page itself didn't work: try the media the browser was playing.
-    let mut sniffed = fallbacks.unwrap_or_default();
-    sniffed.sort_by_key(|u| if u.contains(".m3u8") || u.contains(".mpd") { 0 } else { 1 });
-    for u in sniffed.iter().take(4) {
-        let alt = inspect::inspect(&m, u, ext.referer.as_deref().or(Some(&url)), ext.cookies.as_ref(), ext.user_agent.as_deref(), skip).await;
-        if alt.kind != "error" {
-            return Ok(alt);
+    // The page itself has no known video: use what the browser was playing.
+    if info.kind == "error" || video && inspect::not_a_video(&info) {
+        let found = if unknown { None } else { played().await };
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        if video && info.page {
+            return Ok(inspect::no_video(&url));
         }
     }
     Ok(info)

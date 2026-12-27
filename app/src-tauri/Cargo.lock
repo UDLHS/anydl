@@ -128,6 +128,7 @@ dependencies = [
  "anydl",
  "anyhow",
  "arboard",
+ "futures-util",
  "indicatif",
  "reqwest 0.12.28",
  "ring",

@@ -246,7 +246,7 @@ async function openInfo(url, ext, withoutTools=false){
   // Chrome had already started this download: its name and size are known.
   const known = ext?.kind==='video' ? (withoutTools ? null : await playerHint(url,ext).catch(()=>null)) : await call('browser_file', { url, filename: ext?.filename || null, size: ext?.size ?? null }).catch(()=>null);
   if(pending!==myDialog) return;
-  let info = known ? { ...known, fromBrowser: true } : await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools }).catch(e=>({kind:'error', error:String(e)}));
+  let info = known ? { ...known, fromBrowser: true } : await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools, video: ext?.kind==='video', playing: ext?.kind==='video' && ext.url!==url ? ext.url : null, title: ext?.title || null }).catch(e=>({kind:'error', error:String(e)}));
   if(pending!==myDialog) return;   // dialog was closed or reused
   pending.info = info;
   drawInfo();
@@ -323,9 +323,11 @@ $('#oToolsOpen').onclick = openTools;
 function qualityChips(info){
   const pick = settings.default_quality || 0;
   const qs = info.qualities.slice(0,16);
-  const choice = info.selected || (qs.length ? 'v'+(qs.find(q=>q.height<=pick && pick) || qs[0]).height : 'mp3');
+  // Streams in one quality don't say which. They are still videos.
+  const best = !qs.length && (info.estimate || info.category==='Video');
+  const choice = info.selected || (qs.length ? 'v'+(qs.find(q=>q.height<=pick && pick) || qs[0]).height : best ? 'best' : 'mp3');
   const chip = (val,label,size,on)=>`<span class="chip ${on?'on':''}" data-q="${val}">${label}${size?`<small>${fmt(size)}</small>`:''}</span>`;
-  return (!qs.length && info.estimate ? chip('best','Best available',null,choice==='best') : '') +
+  return (best ? chip('best',info.estimate?'Best available':'Video',null,choice==='best') : '') +
     qs.map(q=>chip('v'+q.height, q.height+'p', q.size, choice==='v'+q.height)).join('') +
     chip('mp3','MP3',null,choice==='mp3') + chip('m4a','M4A',info.audio_size,choice==='m4a');
 }

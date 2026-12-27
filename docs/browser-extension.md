@@ -40,7 +40,7 @@ Click any ordinary download link. anydl opens **Download File Info** with the na
 ## What it does
 
 - **Browser downloads open in anydl.** Chrome's own "Save As" window stays away. Chrome keeps its copy on hold until anydl receives data, so if anydl can't get the file at the start, Chrome carries on with it.
-- **Download button on videos.** Hover over a video, or play it, and the button appears at its top right corner. On YouTube it opens a list of qualities and audio formats.
+- **Download button on videos.** Hover over a video, or play it, and the button appears at its top right corner. On YouTube it opens a list of qualities and audio formats. On other sites, let the video play for a few seconds first, so anydl can see where it comes from.
 - **Playlists.** On a YouTube playlist you also get **Whole playlist** or **Download playlist**, and tick the videos you want in anydl.
 - **Right-click menu.** **Download with anydl** works on links, videos, images and pages.
 - **Magnet links** go to anydl while it is running.
