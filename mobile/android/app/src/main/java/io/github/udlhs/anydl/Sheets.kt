@@ -1,5 +1,6 @@
 package io.github.udlhs.anydl
 
+import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -34,6 +36,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -46,12 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -62,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,14 +93,28 @@ fun Sheet(gone: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -
     }
 }
 
-/** Looks up a link, lets the user choose, and starts the download. */
+/**
+ * Looks up a link, lets the user choose, and starts the download. If nothing
+ * is known about its page, the page is opened to see what it plays: out of
+ * sight, or in [open], the browser the user already has it in.
+ */
 @Composable
-fun FindSheet(link: String, gone: () -> Unit, started: (waits: Boolean) -> Unit) {
+fun FindSheet(link: String, gone: () -> Unit, open: Pair<WebView, Played>? = null, started: (waits: Boolean) -> Unit) {
     val context = LocalContext.current
     var tries by remember(link) { mutableIntStateOf(0) }
     var found by remember(link, tries) { mutableStateOf<Result<Found>?>(null) }
-    LaunchedEffect(link, tries) { found = withContext(Dispatchers.IO) { runCatching { Engine.find(link) } } }
+    var page by remember(link, tries) { mutableStateOf<String?>(null) }
+    LaunchedEffect(link, tries) {
+        val first = withContext(Dispatchers.IO) { runCatching { Engine.find(link) } }
+        val trouble = first.exceptionOrNull() as? Engine.Trouble
+        when {
+            trouble?.play != true || trouble.link == null -> found = first
+            open == null -> page = trouble.link
+            else -> found = play(trouble.link, open.first, open.second)
+        }
+    }
     Sheet(gone) { leave ->
+        page?.takeIf { found == null }?.let { address -> Hidden(address) { found = it } }
         val now = found
         val item = now?.getOrNull()
         when {
@@ -109,6 +129,31 @@ fun FindSheet(link: String, gone: () -> Unit, started: (waits: Boolean) -> Unit)
             }
         }
     }
+}
+
+private suspend fun play(link: String, web: WebView, played: Played): Result<Found> {
+    val title = web.title.orEmpty()
+    val agent = web.settings.userAgentString
+    return withContext(Dispatchers.IO) { runCatching { Engine.played(link, played, title, agent) } }
+}
+
+/** Plays the page out of sight. Pages stop when they have no size, so it gets one. */
+@Composable
+private fun Hidden(link: String, done: (Result<Found>) -> Unit) {
+    val context = LocalContext.current
+    val played = remember(link) { Played() }
+    val web = remember(link) { Played.hidden(context, link, played) }
+    LaunchedEffect(link) {
+        Played.wait(played)
+        done(play(link, web, played))
+    }
+    DisposableEffect(web) {
+        onDispose {
+            web.stopLoading()
+            web.destroy()
+        }
+    }
+    Box(Modifier.size(1.dp).clipToBounds().clearAndSetSemantics {}) { AndroidView({ web }, Modifier.requiredSize(400.dp, 700.dp)) }
 }
 
 @Composable

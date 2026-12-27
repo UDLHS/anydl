@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -42,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 /** A small browser: to sign in to a site, and to download from its pages. */
 class BrowserActivity : ComponentActivity() {
     private lateinit var web: WebView
+    private val played = Played()
     private var address by mutableStateOf("")
     private var loaded by mutableIntStateOf(0)
     private var link by mutableStateOf<String?>(null)
@@ -70,6 +72,11 @@ class BrowserActivity : ComponentActivity() {
             }
         }
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                played.note(request)
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val to = request.url
                 if (to.scheme == "http" || to.scheme == "https") return false
@@ -107,7 +114,7 @@ class BrowserActivity : ComponentActivity() {
             AnydlTheme {
                 Screen()
                 link?.let { now ->
-                    FindSheet(now, { link = null }) { waits ->
+                    FindSheet(now, { link = null }, web to played) { waits ->
                         say(if (waits) "Will download on Wi-Fi" else "Downloading")
                         if (now == intent.getStringExtra(THEN)) finish()
                     }
@@ -128,7 +135,7 @@ class BrowserActivity : ComponentActivity() {
                         when {
                             address.startsWith("http:") -> "Not secure: others on this network could read what you type"
                             signIn -> "anydl doesn't read your password"
-                            else -> "Tap a file, or download the page's video"
+                            else -> "Tap a file, or play the video and download it"
                         },
                         lines = 2,
                     )

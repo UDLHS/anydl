@@ -74,6 +74,9 @@ object Sites {
         tell()
     }
 
+    /** The cookies an address would get, as lines of a cookies.txt. */
+    fun lines(link: String) = cookies(link).mapNotNull { line(it, Uri.parse(link).host.orEmpty()) }.joinToString("\n")
+
     /** Hands the sign-ins to the engine. */
     fun tell() {
         text = saved.flatMap { address -> cookies(address).mapNotNull { line(it, host = Uri.parse(address).host.orEmpty()) } }.distinct().joinToString("\n")

@@ -49,20 +49,31 @@ object Engine {
         }
     }
 
-    /** Why a link can't be downloaded. [link]: its page, if looking at it may help. */
-    class Trouble(text: String, val link: String?, val signIn: Boolean = false) : Exception(text)
+    /**
+     * Why a link can't be downloaded. [link]: its page, if looking at it may help.
+     * [play]: nothing is known about the site, but opening the page may show a video.
+     */
+    class Trouble(text: String, val link: String?, val signIn: Boolean = false, val play: Boolean = false) : Exception(text)
 
     private val LINK = Regex("https?://\\S+")
 
     private fun page(link: String): Found {
-        val found = JSONObject(Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed).toString())
+        return read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed).toString())
+    }
+
+    /** The best of what [link] played in a web view called [title]. Takes seconds. */
+    fun played(link: String, played: Played, title: String, agent: String): Found =
+        read(link, Updates.python.callAttr("look_up_played", played.json(), link, title, agent, played.cookies()).toString())
+
+    private fun read(link: String, answer: String): Found {
+        val found = JSONObject(answer)
         if (found.has("error")) {
             val hidden = found.optBoolean("sign_in")
             // Google refuses sign-ins inside other apps.
             if (hidden && Sites.host(link).let { it == "youtube.com" || it == "youtu.be" }) {
                 throw Trouble("YouTube shows this only to people who are signed in, and it doesn't allow signing in inside other apps.", null)
             }
-            throw Trouble(found.getString("error"), link, hidden)
+            throw Trouble(found.getString("error"), link, hidden, found.optBoolean("play"))
         }
         Updates.daily()
         val thumb = if (found.isNull("thumb")) "" else found.getString("thumb")

@@ -1,9 +1,11 @@
 """Finds the video or pictures behind a page. The engine downloads them."""
 
+import concurrent.futures
 import importlib.util
 import io
 import json
 import os.path
+import re
 import urllib.parse
 
 import yt_dlp
@@ -49,20 +51,8 @@ def look_up(url, cookies=""):
     `cookies`: the user's sign-ins as a cookies.txt. yt-dlp sends each one only
     to the site it belongs to.
     """
-    options = {
-        "logger": _Log(),
-        # Only the list of formats matters; the app picks one.
-        "format": "b/bv/ba",
-        "noplaylist": True,
-        "socket_timeout": 20,
-        "cachedir": False,
-        # The first video of a profile or playlist, until lists are supported.
-        "playlist_items": "1",
-    }
-    if cookies:
-        options["cookiefile"] = io.StringIO("# Netscape HTTP Cookie File\n" + cookies)
     try:
-        with yt_dlp.YoutubeDL(options, auto_init=False) as ydl:
+        with yt_dlp.YoutubeDL(_settings(cookies), auto_init=False) as ydl:
             # Ours first: the list ends with one that accepts every address.
             ydl.add_info_extractor(TikTokPhotoIE())
             ydl.add_default_info_extractors()
@@ -75,7 +65,82 @@ def look_up(url, cookies=""):
             "error": plain, "details": str(error)[:600], "sign_in": plain == SIGN_IN,
             # The site may have changed, which a newer yt-dlp can know about.
             "outdated": plain == UNKNOWN,
+            # Opening the page may show what it plays.
+            "play": plain == NOTHING or plain in (UNKNOWN, NO_VIDEO) and "[generic]" in str(error),
         })
+
+
+def look_up_played(seen, page, title, agent, cookies=""):
+    """Like look_up(), for the addresses a web view loaded while `page` played.
+
+    `seen`: a JSON list of {url, referer}. Many video servers only answer the
+    player they belong to, so each is asked, and later downloaded, with the
+    Referer and browser name it was played with.
+    """
+    def settings(item):
+        # Each needs its own: yt-dlp reads the cookies like a file, once.
+        return {**_settings(cookies), "http_headers": {
+            "User-Agent": agent, "Referer": item["referer"] or _origin(page)}}
+
+    items = json.loads(seen)[:12]
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        guesses = list(pool.map(lambda item: _guess(item["url"], settings(item)), items))
+    trouble = None
+    # Equals stay in the order the page asked for them.
+    for _, item in sorted(zip(guesses, items), key=lambda g: g[0], reverse=True)[:4]:
+        options, url = settings(item), item["url"]
+        try:
+            with yt_dlp.YoutubeDL(options, auto_init=False) as ydl:
+                ydl.add_default_info_extractors()
+                found = _describe(ydl.extract_info(url, download=False), page)
+        except Exception as error:
+            plain = _plain(str(error))
+            if trouble is None and plain not in (NOTHING, NO_VIDEO, UNKNOWN, SIGN_IN):
+                trouble = plain
+            continue
+        name = " ".join(title.split())[:100].strip()
+        # The address of the stream stops working after a while; the page doesn't.
+        return json.dumps({**found, "source": page, "name": name or found["name"],
+                           "site": (urllib.parse.urlparse(page).hostname or "").removeprefix("www.")})
+    return json.dumps({"error": trouble or NOT_PLAYED})
+
+
+def _settings(cookies):
+    settings = {
+        "logger": _Log(),
+        # Only the list of formats matters; the app picks one.
+        "format": "b/bv/ba",
+        "noplaylist": True,
+        "socket_timeout": 20,
+        "cachedir": False,
+        # The first video of a profile or playlist, until lists are supported.
+        "playlist_items": "1",
+    }
+    if cookies:
+        settings["cookiefile"] = io.StringIO("# Netscape HTTP Cookie File\n" + cookies)
+    return settings
+
+
+def _origin(link):
+    parts = urllib.parse.urlparse(link)
+    return f"{parts.scheme}://{parts.netloc}/"
+
+
+def _guess(url, options):
+    """How likely this is the video: the list of all qualities, then one
+    quality (the longer the better, as ads are short), then a plain file."""
+    if not re.search(r"\.(m3u8|mpd)\b", url, re.I):
+        return 0, 0
+    try:
+        with yt_dlp.YoutubeDL({**options, "socket_timeout": 8}, auto_init=False) as ydl:
+            request = yt_dlp.networking.Request(url, headers=options["http_headers"])
+            with ydl.urlopen(request) as answer:
+                text = answer.read(2 << 20).decode("utf-8", "replace")
+    except Exception:
+        return 1, 0
+    if "#EXT-X-STREAM-INF" in text or "<MPD" in text:
+        return 3, 0
+    return 2, sum(float(s) for s in re.findall(r"#EXTINF:\s*(\d+(?:\.\d+)?)", text))
 
 
 def try_out():
@@ -92,6 +157,9 @@ def try_out():
 
 SIGN_IN = "The site only shows this to people who are signed in."
 UNKNOWN = "The site didn't give the video. Try again in a moment."
+NOTHING = "There is no video or file at this link."
+NO_VIDEO = "There is no video in this post."
+NOT_PLAYED = "anydl didn't find a video on this page. Look at the page, play the video, then tap Download."
 
 
 def _plain(text):
@@ -110,9 +178,9 @@ def _plain(text):
     if has("private", "log in", "login", "logged-in", "logged in", "sign in", "cookies", "permission", "authentication"):
         return SIGN_IN
     if has("unsupported url"):
-        return "There is no video or file at this link."
+        return NOTHING
     if has("no video", "no formats", "no media"):
-        return "There is no video in this post."
+        return NO_VIDEO
     if has("not available", "unavailable", "removed", "deleted", "404"):
         return "This was removed, or it isn't available in your country."
     return UNKNOWN

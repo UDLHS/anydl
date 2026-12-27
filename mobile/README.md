@@ -97,6 +97,16 @@ Dailymotion, TED, Bluesky and many others send a video as hundreds of small file
 - The size is a guess until the end.
 - A plain file is preferred when a site has both.
 
+### Videos on other sites
+
+yt-dlp knows many sites, but not all. When it finds nothing on a page:
+
+- anydl opens the page in a web view out of sight, without sound, and presses play. It notes the addresses of videos the page and its frames load, for at most 25 seconds.
+- [`lookup.py`](android/app/src/main/python/lookup.py) picks the most likely one: a list of all qualities first, then the longest stream, so ads lose. It is asked for with the same Referer and browser name the page used.
+- If nothing plays by itself, "Look at the page" opens it in anydl's browser. Play the video there and tap Download.
+- The code that watches is [`Played.kt`](android/app/src/main/java/io/github/udlhs/anydl/Played.kt). It sees addresses only, so a video whose address doesn't look like one (`.m3u8`, `.mpd`, `.mp4` and similar) is missed.
+- Subtitles that the player loads separately are not saved.
+
 ### Sign-ins
 
 - The password goes from the web page to the site. anydl doesn't read it.
@@ -130,6 +140,8 @@ Checked on a TECNO POVA 5 (Android 14):
 | Videos in pieces: TS, encrypted, MP4, DASH with separate sound, and a clock that restarts | Pictures and sound identical to the originals |
 | The same, app killed halfway | Only the missing pieces were fetched; identical |
 | Dailymotion, 288p | Downloaded |
+| Unknown site with its player in a frame of another site (a test site) | Found in about 20 seconds, both qualities; the picture is identical |
+| The same, but the player waits for a tap | Works from anydl's own browser |
 | Speed limit of 1 MB/s | 21 MB in about 22 seconds |
 | Torrent, 680 MB from one PC over USB | Whole, with a pause; all files identical |
 | Both kinds of Remove, Clear, and Undo | Only the download's own files go |
