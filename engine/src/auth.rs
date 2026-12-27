@@ -171,7 +171,7 @@ impl Credentials {
                 }
             } else if token.contains('=') {
                 flush(&mut current);
-                current.push(token.to_string());
+                current.push(format!("{key}={}", unquote(value)));
             }
         }
         flush(&mut current);
@@ -240,6 +240,32 @@ pub fn with_cookies(b: reqwest::ClientBuilder, c: &Credentials) -> reqwest::Clie
         Some(jar) => b.cookie_provider(jar.clone()),
         None => b,
     }
+}
+
+/// Undoes the quoting of Python's cookie writer: `"b\054c"` is `b,c`.
+fn unquote(value: &str) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return value.to_string();
+    };
+    let mut out = String::new();
+    let mut rest = inner;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let octal = rest.get(..3).and_then(|d| u8::from_str_radix(d, 8).ok());
+        // A semicolon would end the cookie, so such a value stays as it came.
+        if octal == Some(b';') {
+            return value.to_string();
+        }
+        if let Some(c) = octal.filter(u8::is_ascii) {
+            out.push(c as char);
+            rest = &rest[3..];
+        } else if let Some(c) = rest.chars().next() {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out + rest
 }
 
 #[cfg(test)]
@@ -337,6 +363,15 @@ mod tests {
         assert_eq!(
             names(&c, "https://v16.tiktok.com/video"),
             ["tt_chain_token=abc", "ttwid=1%7Cx"]
+        );
+        // yt-dlp quotes values like base64; the site wants them as they were.
+        let c = Credentials::from_set_cookie_list(
+            r#"tt_chain_token="a/b+c=="; Domain=.tiktok.com; Path=/; Secure; q="x\"y\054z"; Domain=.tiktok.com; Path=/"#,
+            &u("https://v16.tiktok.com/video"),
+        );
+        assert_eq!(
+            names(&c, "https://v16.tiktok.com/video"),
+            [r#"q=x"y,z"#, "tt_chain_token=a/b+c=="]
         );
     }
 

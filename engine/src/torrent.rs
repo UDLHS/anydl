@@ -191,6 +191,13 @@ impl Torrents {
             idx_all += 1;
         }
 
+        // The pieces that hold the picked files.
+        let piece = handle.with_metadata(|m| m.lengths().default_piece_length() as u64).unwrap_or(1).max(1);
+        let mut picked: Vec<usize> =
+            ranges.iter().filter(|r| r.2 > r.1).flat_map(|r| (r.1 / piece) as usize..=((r.2 - 1) / piece) as usize).collect();
+        picked.dedup();
+        let api = librqbit::Api::new(self.session.clone(), None);
+
         let mut done_wait = Box::pin(handle.wait_until_completed());
         let outcome: Result<()> = loop {
             tokio::select! {
@@ -225,6 +232,9 @@ impl Torrents {
                 .iter()
                 .map(|&(i, s, e)| [s, e, s + st.file_progress.get(i).copied().unwrap_or(0)])
                 .collect();
+            if let Ok((have, _)) = api.api_dump_haves(id.into()) {
+                *live.pieces.lock().unwrap() = fullness(&picked, |i| have.get(i).is_some_and(|b| *b));
+            }
         };
         drop(done_wait);
 
@@ -249,6 +259,17 @@ impl Torrents {
     }
 }
 
+/// Up to 40 equal stretches of the picked pieces, each in percent.
+fn fullness(picked: &[usize], have: impl Fn(usize) -> bool) -> Vec<u8> {
+    let parts = picked.len().min(40);
+    (0..parts)
+        .map(|n| {
+            let part = &picked[n * picked.len() / parts..(n + 1) * picked.len() / parts];
+            (part.iter().filter(|&&i| have(i)).count() * 100 / part.len()) as u8
+        })
+        .collect()
+}
+
 /// Name, files and layout of a torrent. Refuses file names that could leave
 /// the download folder or misbehave on Windows (drive letters, device names,
 /// alternate data streams), which the torrent library does not reject.
@@ -267,6 +288,13 @@ fn layout<B: AsRef<[u8]>>(info: &ValidatedTorrentMetaV1Info<B>, hash: &str) -> R
     let name = info.name().map(|n| n.to_string()).or_else(|| files.first().map(|f| f.path.clone())).unwrap_or_else(|| hash.to_string());
     let multi = files.len() > 1 || files.first().is_some_and(|f| f.path.contains('/'));
     Ok((sanitize(&name), files, multi))
+}
+
+/// The files in a saved .torrent, with the numbers used to pick them.
+pub fn file_list(torrent: &[u8]) -> Result<Vec<TorrentFile>> {
+    let t = librqbit::torrent_from_bytes(torrent).context("not a .torrent file")?;
+    let info = t.info.data.validate().context("damaged .torrent file")?;
+    Ok(layout(&info, "torrent")?.1)
 }
 
 /// The files a saved .torrent writes, relative to the folder it was saved in

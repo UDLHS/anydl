@@ -153,6 +153,12 @@ impl Tools {
         if let Some(f) = &mo.cookies {
             c.arg("--cookies").arg(f);
         }
+        if let Some(r) = &mo.referer {
+            c.arg("--referer").arg(r);
+        }
+        if let Some(u) = &mo.user_agent {
+            c.arg("--user-agent").arg(u);
+        }
         if let Some(d) = &self.ffmpeg_dir {
             c.arg("--ffmpeg-location").arg(d);
         }
@@ -292,6 +298,10 @@ pub struct MediaOpts {
     pub items: Option<String>,
     pub no_playlist: bool,
     pub info_only: bool,
+    /// The page the media plays on, and the browser that played it. Many
+    /// video servers only answer the player they belong to.
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
 }
 
 impl MediaOpts {
@@ -299,7 +309,8 @@ impl MediaOpts {
         if self.audio.is_some() {
             "ba/b".into()
         } else if let Some(h) = self.quality {
-            format!("bv*[height<={h}]+ba/b[height<={h}]/wv*+ba/w")
+            // "<=?" also takes streams that don't say their height.
+            format!("bv*[height<={h}]+ba/b[height<={h}]/bv*[height<=?{h}]+ba/b[height<=?{h}]/wv*+ba/w")
         } else {
             "bv*+ba/b".into()
         }
@@ -546,7 +557,13 @@ pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaIn
         }
         let formats = v["formats"].as_array().cloned().unwrap_or_default();
         let (qualities, audio_size) = qualities(&formats);
-        let kind = if qualities.is_empty() && v["vcodec"].as_str().map_or(true, |c| c == "none") { "audio" } else { "video" };
+        // A stream in one quality often doesn't say its codecs; `video_ext` is
+        // yt-dlp's own verdict then.
+        let video = match v["vcodec"].as_str() {
+            Some(c) => c != "none",
+            None => v["video_ext"].as_str().is_some_and(|e| e != "none"),
+        };
+        let kind = if qualities.is_empty() && !video { "audio" } else { "video" };
         return Ok(MediaInfo {
             kind: kind.into(),
             title: s("title").unwrap_or_else(|| "video".into()),
@@ -702,7 +719,13 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
             l.set_stage(s);
         }
     };
-    let title = v["title"].as_str().unwrap_or("video");
+    // A bare stream is called "master" or "index"; the dialog knew better.
+    let chosen = ctx.mo.output_name.as_deref().filter(|_| v["extractor_key"].as_str() == Some("Generic"));
+    let title = chosen
+        .and_then(|name| Path::new(name).file_stem())
+        .and_then(|stem| stem.to_str())
+        .or(v["title"].as_str())
+        .unwrap_or("video");
     let parts: Vec<Value> = match v["requested_formats"].as_array() {
         Some(rf) if !rf.is_empty() => rf.clone(),
         _ => vec![v.clone()],

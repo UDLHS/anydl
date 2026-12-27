@@ -270,7 +270,13 @@ pub async fn inspect(
     if anydl::torrent::is_torrent(url) {
         return torrent_info(m, url).await;
     }
-    let mo = media::MediaOpts { cookies: cookies.cloned(), ..Default::default() };
+    let player = player_of(url, referer);
+    let mo = media::MediaOpts {
+        cookies: cookies.cloned(),
+        user_agent: player.as_ref().and(browser.map(str::to_owned)),
+        referer: player,
+        ..Default::default()
+    };
     let tools = m.tools();
     let needs = media::Tools::missing(tools.as_deref(), &anydl::toolkit::VIDEO);
     let ask = !without_tools && !needs.is_empty();
@@ -356,6 +362,149 @@ pub async fn inspect(
             None => images_or_files(m, &mo, url, referer, cookies).await,
         },
         resolve::Kind::Torrent(_) | resolve::Kind::Magnet => torrent_info(m, url).await,
+    }
+}
+
+/// The site to name as Referer for a video taken from a page: like browsers,
+/// only its address without the path. None for a page looked at itself, and
+/// for the big video sites, which don't need it.
+pub fn player_of(url: &str, page: Option<&str>) -> Option<String> {
+    let page = page.filter(|p| *p != url && !resolve::is_media_site(url))?;
+    let origin = url::Url::parse(page).ok().filter(|p| matches!(p.scheme(), "http" | "https"))?.origin();
+    Some(format!("{}/", origin.ascii_serialization()))
+}
+
+/// The button on a video led to a web page, or to pictures and files on it.
+pub fn not_a_video(info: &LinkInfo) -> bool {
+    info.page || info.kind == "images" || info.kind == "files"
+}
+
+/// The video yt-dlp finds on a page. Ok(None): it says there is none.
+pub async fn known(m: &Manager, url: &str, cookies: Option<&PathBuf>) -> anyhow::Result<Option<LinkInfo>> {
+    let tools = m.tools().ok_or_else(|| anyhow::anyhow!("no tools"))?;
+    anyhow::ensure!(tools.has("yt-dlp"), "no yt-dlp");
+    let mo = media::MediaOpts { cookies: cookies.cloned(), ..Default::default() };
+    match media::inspect(&tools, &mo, url).await {
+        Ok(info) => Ok(Some(media_info(info))),
+        Err(e) if media::is_no_media(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn no_video(url: &str) -> LinkInfo {
+    err(url, "anydl couldn't find the video on this page. Let it play for a few seconds, then press Download this video again.")
+}
+
+/// How good a guess an address is, from its first bytes: the list of all
+/// qualities, one quality (longer is better, ads are short), a plain file.
+fn guess(url: &str, text: Option<&str>) -> (u8, u64) {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    match text.map(str::trim_start) {
+        Some(t) if t.starts_with("#EXTM3U") => {
+            if t.contains("#EXT-X-STREAM-INF") {
+                return (3, 0);
+            }
+            let seconds: f64 = t
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("#EXTINF:"))
+                .filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok())
+                .sum();
+            (2, seconds as u64)
+        }
+        Some(t) if t.contains("<MPD") => (3, 0),
+        _ if path.ends_with(".m3u8") || path.ends_with(".mpd") => (1, 0),
+        _ => (0, 0),
+    }
+}
+
+/// The video a browser played on `page`, from the addresses it loaded
+/// (`sniffed`, best guess first), named after the page. `playing` is the
+/// address the video itself gave, if any: nothing is surer.
+#[allow(clippy::too_many_arguments)]
+pub async fn played(
+    m: &Manager,
+    playing: Option<&str>,
+    sniffed: &[String],
+    page: &str,
+    cookies: Option<&PathBuf>,
+    browser: Option<&str>,
+    without_tools: bool,
+    title: Option<&str>,
+) -> Option<LinkInfo> {
+    let creds = credentials_from(cookies.map(|p| p.as_path()));
+    let client = anydl::auth::with_cookies(reqwest::Client::builder(), &creds)
+        .user_agent(browser.unwrap_or(CHROME_UA))
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .ok()?;
+    // Playlists are small: read them all at once to tell them apart.
+    let looks = sniffed.iter().take(12).map(|u| {
+        let ask = client.get(u).headers(headers_for(player_of(u, Some(page)).as_deref()));
+        async move {
+            let list = [".m3u8", ".mpd"].iter().any(|e| u.to_ascii_lowercase().contains(e));
+            guess(u, if list { start_of(ask).await } else { None }.as_deref())
+        }
+    });
+    let ranks = futures_util::future::join_all(looks).await;
+    let mut order: Vec<_> = sniffed.iter().zip(ranks).collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1)); // equals stay in the extension's order
+    let order = order.into_iter().map(|(u, _)| u.as_str()).filter(|u| Some(*u) != playing);
+    for u in playing.into_iter().chain(order).take(4) {
+        let referer = player_of(u, Some(page));
+        let mut info = inspect(m, u, referer.as_deref().or(Some(page)), cookies, browser, without_tools).await;
+        let media = info.kind == "file" && matches!(info.category.as_str(), "Video" | "Music");
+        if info.kind == "tools" {
+            return Some(info);
+        }
+        if !media && info.kind != "media" {
+            continue;
+        }
+        if let Some(name) = title.map(anydl::probe::sanitize_filename).filter(|t| !t.is_empty() && t != "download") {
+            let name: String = name.chars().take(150).collect();
+            let ext = info.filename.rsplit_once('.').map_or("mp4", |(_, e)| e).to_owned();
+            info.filename = format!("{}.{ext}", name.trim_end_matches(['.', ' ']));
+            info.title = title.unwrap_or_default().trim().to_owned();
+        }
+        info.site = site_of(page);
+        return Some(info);
+    }
+    None
+}
+
+/// The first 2 MB of a playlist.
+async fn start_of(ask: reqwest::RequestBuilder) -> Option<String> {
+    let mut r = ask.send().await.ok()?.error_for_status().ok()?;
+    let mut body = Vec::new();
+    while let Ok(Some(piece)) = r.chunk().await {
+        body.extend_from_slice(&piece);
+        if body.len() > 2 << 20 {
+            break;
+        }
+    }
+    Some(String::from_utf8_lossy(&body).into_owned())
+}
+
+#[cfg(test)]
+mod player_tests {
+    use super::*;
+
+    #[test]
+    fn names_the_player_only_for_what_it_plays() {
+        let page = "https://player.example/stream/1?auto=1";
+        assert_eq!(player_of("https://cdn.example/a.m3u8", Some(page)).as_deref(), Some("https://player.example/"));
+        assert_eq!(player_of(page, Some(page)), None);
+        assert_eq!(player_of("https://www.youtube.com/watch?v=abcdefghijk", Some(page)), None);
+        assert_eq!(player_of("https://cdn.example/a.m3u8", None), None);
+    }
+
+    #[test]
+    fn prefers_all_qualities_then_the_longest() {
+        let all = guess("https://c/a.m3u8", Some("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8"));
+        let long = guess("https://c/x.m3u8", Some("#EXTM3U\n#EXTINF:600.5,\na.ts\n#EXTINF:600,\nb.ts"));
+        let ad = guess("https://c/ad.m3u8", Some("#EXTM3U\n#EXTINF:15,\na.ts"));
+        let unread = guess("https://c/y.m3u8?t=1", None);
+        let file = guess("https://c/trailer.mp4", None);
+        assert!(all > long && long > ad && ad > unread && unread > file);
     }
 }
 

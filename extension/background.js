@@ -3,24 +3,61 @@
 const APP = 'http://127.0.0.1:47321';
 const version = chrome.runtime.getManifest().version;
 const MEDIA_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|m4v|mp3|m4a|aac|ogg|opus|flac)(\?|#|$)/i;
+const LIST_RE = /\.(m3u8|mpd)(\?|#|$)/i;
 const SKIP_RE = /\.(m4s|ts|aac)(\?|#|$)|[?&](range|bytestart)=|\/seg-|\/chunk-|segment/i;
 
 const defaults = { showButton: true, takeOver: true };
 const settings = async () => ({ ...defaults, ...(await chrome.storage.local.get(Object.keys(defaults))) });
 
 /* ---- media the page loads (so we can still help when the page link alone fails) ---- */
-const sniffed = new Map(); // tabId -> [urls]
-function remember(tabId, url) {
-  if (tabId < 0 || !/^https?:/.test(url) || SKIP_RE.test(url)) return;
-  const list = sniffed.get(tabId) || [];
-  if (!list.includes(url)) { list.unshift(url); sniffed.set(tabId, list.slice(0, 30)); }
+// Newest first, with the frame that asked: players often sit in a frame of
+// another site, next to frames with ads. Chrome stops this worker when it is
+// idle, so the list is kept in the session store too (memory only).
+const sniffed = new Map(); // tabId -> [{url, frame}]
+const restored = (async () => {
+  const saved = (await chrome.storage.session?.get('sniffed'))?.sniffed || {};
+  for (const [tab, list] of Object.entries(saved)) sniffed.set(+tab, [...(sniffed.get(+tab) || []), ...list]);
+})().catch(() => {});
+let saving = 0;
+function changed() {
+  if (saving || !chrome.storage.session) return;
+  saving = setTimeout(async () => {
+    await restored;
+    saving = 0;
+    chrome.storage.session.set({ sniffed: Object.fromEntries(sniffed) }).catch(() => {});
+  }, 300);
+}
+async function remember(tabId, frame, url, list) {
+  if (tabId < 0 || !/^https?:/.test(url) || (!list && SKIP_RE.test(url))) return;
+  await restored;
+  const seen = (sniffed.get(tabId) || []).filter(m => m.url !== url);
+  sniffed.set(tabId, [{ url, frame }, ...seen].slice(0, 30));
+  changed();
+}
+/** Media of a frame, best guess first: its own, then the rest of the tab's. */
+async function mediaIn(tabId, frame) {
+  await restored;
+  const all = sniffed.get(tabId) || [];
+  return [...all.filter(m => m.frame === frame), ...all.filter(m => m.frame !== frame)].map(m => m.url);
 }
 chrome.webRequest.onHeadersReceived.addListener(d => {
-  const ct = (d.responseHeaders || []).find(h => h.name.toLowerCase() === 'content-type')?.value || '';
-  if (MEDIA_RE.test(d.url) || /^(video|audio)\/|mpegurl|dash\+xml/i.test(ct)) remember(d.tabId, d.url);
+  const header = name => (d.responseHeaders || []).find(h => h.name.toLowerCase() === name)?.value || '';
+  const ct = header('content-type');
+  const list = LIST_RE.test(d.url) || /mpegurl|dash\+xml/i.test(ct);
+  if (list || MEDIA_RE.test(d.url) || /^(video|audio)\//i.test(ct)) remember(d.tabId, d.frameId, d.url, list);
 }, { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other'] }, ['responseHeaders']);
-chrome.tabs.onRemoved.addListener(id => sniffed.delete(id));
-chrome.tabs.onUpdated.addListener((id, info) => { if (info.url) sniffed.delete(id); });
+// Another page in the tab or frame: what the old one played is over.
+chrome.webRequest.onHeadersReceived.addListener(async d => {
+  const header = name => (d.responseHeaders || []).find(h => h.name.toLowerCase() === name)?.value || '';
+  // Redirects and downloads leave the page where it is.
+  if (d.statusCode === 204 || (d.statusCode >= 300 && d.statusCode < 400)) return;
+  if (!/html/i.test(header('content-type')) || /^\s*attachment/i.test(header('content-disposition'))) return;
+  await restored;
+  const left = d.type === 'main_frame' ? [] : (sniffed.get(d.tabId) || []).filter(m => m.frame !== d.frameId);
+  if (left.length) sniffed.set(d.tabId, left); else sniffed.delete(d.tabId);
+  changed();
+}, { urls: ['<all_urls>'], types: ['main_frame', 'sub_frame'] }, ['responseHeaders']);
+chrome.tabs.onRemoved.addListener(async id => { await restored; sniffed.delete(id); changed(); });
 
 /* ---- talking to the app ---- */
 const protectedStorage = chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
@@ -67,14 +104,15 @@ async function cookiesFor(...urls) {
 }
 
 /** Send a link to anydl. Returns {ok} or {error}. */
-async function send({ url, pageUrl, referer, title, filename, size, kind, tabId, video }) {
+async function send({ url, pageUrl, referer, title, filename, size, kind, tabId, frame = 0, video }) {
+  const media = tabId != null ? await mediaIn(tabId, frame) : [];
   const body = {
     url, pageUrl, referer: referer || pageUrl, title, filename, size, kind, video, version,
     // Some sites end a session that shows up under another browser name.
     userAgent: navigator.userAgent,
-    sniffed: tabId != null ? (sniffed.get(tabId) || []) : [],
+    sniffed: media,
     // On unless turned off in the popup: signed in here means signed in there.
-    cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, kind==='download' ? null : pageUrl),
+    cookies: (await chrome.storage.local.get('shareCookies')).shareCookies === false ? [] : await cookiesFor(url, kind==='download' ? null : pageUrl, ...(kind==='video' && !video ? media.slice(0, 3) : [])),
   };
   try {
     const token = await exchange('add',body);
@@ -95,7 +133,9 @@ function flash(text, color) {
 /* ---- the Download button on videos ---- */
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.type === 'video') {
-    send({ url: msg.src || msg.pageUrl, pageUrl: msg.pageUrl, title: msg.title, video: msg.video, kind: 'video', tabId: sender.tab?.id }).then(reply);
+    // In a player's frame the name of the video is on the page around it.
+    const title = sender.frameId && !msg.video && sender.tab?.title || msg.title;
+    send({ url: msg.src || msg.pageUrl, pageUrl: msg.pageUrl, title, video: msg.video, kind: 'video', tabId: sender.tab?.id, frame: sender.frameId }).then(reply);
     return true;
   }
   if (msg.type === 'magnet') {
@@ -127,14 +167,15 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  const pageUrl = info.pageUrl || tab?.url;
+  const media = info.menuItemId === 'media';
+  const pageUrl = (media && info.frameUrl) || info.pageUrl || tab?.url;
   const url = {
     link: info.linkUrl,
     media: /^https?:/.test(info.srcUrl || '') ? info.srcUrl : pageUrl,
     image: info.srcUrl,
     page: pageUrl,
   }[info.menuItemId];
-  if (url) send({ url, pageUrl, title: tab?.title, kind: info.menuItemId === 'media' ? 'video' : 'link', tabId: tab?.id });
+  if (url) send({ url, pageUrl, title: tab?.title, kind: media ? 'video' : 'link', tabId: tab?.id, frame: info.frameId });
 });
 
 /* ---- take over browser downloads ---- */

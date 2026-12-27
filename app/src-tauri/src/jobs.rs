@@ -812,6 +812,8 @@ impl Manager {
                     audio: job.audio.clone(),
                     cookies: job.cookies.clone(),
                     no_playlist: true,
+                    referer: crate::inspect::player_of(&job.url, job.referer.as_deref()),
+                    user_agent: crate::inspect::player_of(&job.url, job.referer.as_deref()).and(job.user_agent.clone()),
                     ..Default::default()
                 };
                 let mp = indicatif::MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::hidden());

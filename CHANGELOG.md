@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Download this video now gets the video on sites with a player from another site.** anydl used to offer the player's web page as an .html file. It now takes the video the browser is playing, with all its qualities, and names it after the page. If it can't find a video, it says so and doesn't offer the page.
+- Many video servers only answer their own player. anydl now tells them which player the video came from, both when it looks at the video and when it downloads it.
+- The extension remembers what a page played after Chrome puts it to sleep, and no longer mixes up the video with ads or with the episode before.
+- A stream with only one quality is no longer offered as audio.
+
 ## 0.1.8 (2026-12-25)
 
 - **A pasted YouTube link opens Download File Info much sooner.** anydl used to run yt-dlp's full lookup just to show the title and qualities, and then again for the download. It now reads them from the video page with one request. Playlists, live, private and age-restricted videos are still looked up by yt-dlp.

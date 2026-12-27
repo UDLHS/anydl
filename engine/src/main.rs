@@ -266,6 +266,7 @@ async fn run() -> Result<()> {
             items: cli.items.clone(),
             no_playlist: cli.no_playlist,
             info_only: cli.info,
+            ..Default::default()
         },
         cli: &cli,
         torrents: tokio::sync::OnceCell::new(),

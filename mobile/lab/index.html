@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>anydl for Android: design demo</title>
+<style>
+/* Design demo only: nothing here downloads anything. All names and sizes are samples. */
+:root{
+  --accent:#1f7ae0; --accent-ink:#0e5bb5; --on-accent:#fff;
+  --ok:#23803f; --ok-bg:#e3f4e8; --warn:#9a5b00; --warn-fill:#e39a1b; --warn-bg:#fdf1dc; --err:#c03030; --err-bg:#fdeaea;
+  --bg:#f1f4f8; --card:#fff; --sunk:#e8edf4; --line:#dbe2eb; --text:#111d2e; --muted:#56647a;
+  --tint:#e3effd; --scrim:#0b152580; --shadow:0 1px 2px #1b3a6612,0 8px 24px #1b3a6614; --lift:0 -8px 40px #0b152533;
+  --r-ctl:14px; --r-card:20px; --r-sheet:28px; --gap:12px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  --font:Roboto,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --display:"Roboto Flex",Roboto,"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;
+}
+.dark{
+  --accent:#4b9bf5; --accent-ink:#8dc0fb; --on-accent:#06172c;
+  --ok:#6fd18b; --ok-bg:#17301f; --warn:#f0b454; --warn-fill:#e39a1b; --warn-bg:#35290f; --err:#ff8f8f; --err-bg:#3a1c1e;
+  --bg:#111418; --card:#1b1f25; --sunk:#262c34; --line:#2d343e; --text:#e9edf3; --muted:#9ba7b8;
+  --tint:#1a2f49; --scrim:#000000a6; --shadow:0 1px 2px #0003; --lift:0 -8px 40px #0008;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{font:15px/1.45 var(--font);color:var(--text);background:#dfe6ef}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;padding:0;cursor:pointer;text-align:left}
+button:active{opacity:.72}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+svg{display:block;flex:none}
+h1,h2,h3,p{margin:0}
+::selection{background:var(--accent);color:var(--on-accent)}
+.num{font-variant-numeric:tabular-nums}
+
+/* The bench around the phone */
+.bench{min-height:100%;display:grid;grid-template-columns:270px auto 250px;gap:44px;justify-content:center;align-items:center;padding:20px}
+.side{color:#1b2a40}
+.side h1{font:700 25px/1.15 var(--display);letter-spacing:-.025em;margin-bottom:8px}
+.side p{color:#47566c;margin-bottom:18px}
+.side h2{font-size:14px;margin:0 0 8px}
+.try{display:grid;gap:6px}
+.try button,.seg button{min-height:44px;padding:9px 14px;border-radius:12px;background:#fff;border:1px solid #cbd6e3;color:#1b2a40}
+.try button:hover{border-color:#1f7ae0}
+.try b{display:block;font-weight:600}.try small{color:#56647a}
+.seg{display:flex;gap:6px;margin-bottom:20px}
+.seg button{flex:1;text-align:center;padding:9px 4px}
+.seg button[aria-pressed=true]{background:#1b2a40;color:#fff;border-color:#1b2a40}
+.phone{position:relative;width:390px;height:min(844px,calc(100vh - 40px));border-radius:46px;overflow:hidden;background:var(--bg);color:var(--text);box-shadow:0 0 0 9px #17202d,0 30px 70px #1b3a6640;isolation:isolate}
+.demo-btn{display:none}
+
+/* App shell */
+.bar{height:34px;display:flex;align-items:center;justify-content:space-between;padding:6px 26px 0;font-size:13px;font-weight:600;position:absolute;inset:0 0 auto;z-index:9;pointer-events:none}
+.on-photo .bar{color:#fff}
+.view{position:absolute;inset:0;display:flex;flex-direction:column;padding-top:34px;background:var(--bg)}
+.view[hidden]{display:none}
+.top{display:flex;align-items:center;gap:4px;padding:8px 8px 6px 20px;min-height:60px}
+.top h1{flex:1;font:750 26px/1.15 var(--display);letter-spacing:-.03em}
+.ico{width:48px;height:48px;display:grid;place-items:center;border-radius:50%;color:var(--muted)}
+.scroll{flex:1;overflow:auto;padding:4px 16px 128px;scrollbar-width:none}
+.scroll::-webkit-scrollbar{display:none}
+.head{display:flex;align-items:baseline;justify-content:space-between;padding:14px 4px 8px}
+.head h2{font-size:15px;font-weight:650}
+.head span,.head button{font-size:13px;color:var(--muted)}
+.head button{color:var(--accent-ink);font-weight:600;padding:12px 4px;margin:-12px 0}
+
+/* Running downloads */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow);margin-bottom:var(--gap)}
+.run{padding:14px}
+.run .open{display:flex;gap:12px;width:100%;align-items:center;min-width:0}
+.pic{width:56px;height:56px;border-radius:13px;overflow:hidden;flex:none;display:grid;place-items:center;position:relative;background:var(--sunk)}
+.pic>svg.art{width:100%;height:100%}
+.pic .len{position:absolute;right:3px;bottom:3px;font-size:10px;line-height:1;padding:3px 4px;border-radius:5px;background:#000a;color:#fff}
+.tx{flex:1;min-width:0}
+.tx b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx small{display:block;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.go{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--tint);color:var(--accent-ink);flex:none}
+.strip{display:flex;gap:3px;height:12px;margin:14px 0 9px}
+.strip i{flex:1;border-radius:4px;background:var(--sunk);overflow:hidden;position:relative}
+.strip i::after{content:"";position:absolute;inset:0;background:var(--accent);border-radius:inherit;transform-origin:left;transform:scaleX(var(--f,0));transition:transform .45s linear}
+.strip.many{gap:2px}.strip.many i{border-radius:2px}
+.paused .strip i::after{background:var(--warn-fill)}
+.nums{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted)}
+.nums b{color:var(--text);font-weight:650}
+.wait{color:var(--warn)}.bad{color:var(--err)!important}
+
+/* Finished */
+.done{overflow:hidden}
+.item{display:flex;align-items:center;gap:12px;padding:10px 4px 10px 12px;position:relative}
+.item+.item::before{content:"";position:absolute;left:80px;right:0;top:0;border-top:1px solid var(--line)}
+.item .open{display:flex;gap:12px;align-items:center;flex:1;min-width:0}
+.filters{display:flex;gap:8px;overflow:auto;margin:0 -16px;padding:0 16px 12px;scrollbar-width:none}
+.filters::-webkit-scrollbar{display:none}
+.filters button{min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-size:14px;white-space:nowrap}
+.filters button[aria-pressed=true]{background:var(--text);color:var(--bg);border-color:var(--text)}
+
+/* Copied link and the link bar */
+.clip{display:flex;align-items:center;gap:12px;padding:10px 8px 10px 14px;background:var(--tint);border-radius:var(--r-card);margin:4px 0 6px}
+.clip .tx b{white-space:normal}
+.pill{min-height:44px;padding:0 18px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:650;white-space:nowrap}
+.linkbar{position:absolute;left:0;right:0;bottom:0;padding:44px 14px 18px;background:linear-gradient(transparent,var(--bg) 36px);z-index:3}
+.linkbar form{display:flex;align-items:center;height:60px;padding:0 6px 0 18px;border-radius:999px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.linkbar form:focus-within{border-color:var(--accent)}
+.linkbar input{flex:1;min-width:0;border:0;outline:0;background:none;font-size:16px}
+.linkbar input::placeholder{color:var(--muted)}
+.linkbar .pill{min-height:48px}
+
+.empty{text-align:center;padding:54px 14px 0}
+.empty svg{margin:0 auto 20px}
+.empty h2{font:700 21px/1.25 var(--display);letter-spacing:-.02em;margin-bottom:8px}
+.empty p{color:var(--muted);max-width:290px;margin:0 auto 20px}
+
+/* Sheets */
+.scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity .22s;z-index:20}
+.scrim.on{opacity:1;pointer-events:auto}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:88%;display:flex;flex-direction:column;background:var(--card);border-radius:var(--r-sheet) var(--r-sheet) 0 0;box-shadow:var(--lift);transform:translateY(105%);visibility:hidden;transition:transform .34s var(--ease),visibility 0s .34s;z-index:21;outline:0}
+.sheet.on{transform:none;visibility:visible;transition:transform .34s var(--ease)}
+.sheet::before{content:"";width:36px;height:4px;border-radius:4px;background:var(--line);margin:10px auto 4px;flex:none}
+.sbody{overflow:auto;padding:8px 20px 4px}
+.sfoot{padding:12px 20px 22px;display:grid;gap:4px}
+.what{display:flex;gap:14px;align-items:center;margin-bottom:16px}
+.what .pic{width:84px;height:84px;border-radius:16px}
+.what h2{font:680 18px/1.28 var(--display);letter-spacing:-.015em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.what p{font-size:13px;color:var(--muted);margin-top:4px}
+.opts{border:1px solid var(--line);border-radius:var(--r-card);overflow:hidden;margin-bottom:12px}
+.opt{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:6px 16px;border-bottom:1px solid var(--line)}
+.opt:last-child{border:0}
+.opt[aria-checked=true]{background:var(--tint)}
+.opt .tx b{white-space:normal}
+.opt>.num{color:var(--muted);font-size:14px}
+.dot{width:22px;height:22px;border-radius:50%;border:2px solid var(--muted);flex:none;display:grid;place-items:center;color:var(--on-accent)}
+.dot svg{opacity:0}
+[aria-checked=true] .dot{background:var(--accent);border-color:var(--accent)}[aria-checked=true] .dot svg{opacity:1}
+.dot.sq{border-radius:7px}
+.big{width:100%;min-height:56px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:680;font-size:16px;text-align:center}
+.big[disabled]{opacity:.45;pointer-events:none}
+.quiet{width:100%;min-height:48px;text-align:center;font-weight:600;color:var(--accent-ink);border-radius:999px}
+.quiet.red{color:var(--err)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.grid button{position:relative;aspect-ratio:3/4;border-radius:14px;overflow:hidden}
+.grid svg.art{width:100%;height:100%}
+.grid .dot{position:absolute;top:8px;right:8px;border-color:#fff;background:#0005}
+.grid [aria-checked=false] svg.art{opacity:.45}
+.grid [aria-checked=true] .dot{background:var(--accent)}
+.sk{background:linear-gradient(90deg,var(--sunk) 30%,var(--line) 50%,var(--sunk) 70%) 0/300% 100%;animation:sk 1.3s linear infinite;border-radius:8px}
+@keyframes sk{from{background-position:100%}to{background-position:-50%}}
+.note{display:flex;gap:10px;padding:12px 14px;border-radius:var(--r-ctl);background:var(--err-bg);color:var(--err);margin-bottom:12px}
+.acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 14px}
+.acts button{min-height:68px;border-radius:var(--r-ctl);background:var(--sunk);display:grid;justify-items:center;align-content:center;gap:5px;font-size:13px;font-weight:600}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:9px 18px;font-size:14px;margin:0 0 8px}
+.facts dt{color:var(--muted)}.facts dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.speed{font:750 38px/1 var(--display);letter-spacing:-.035em}
+.speed small{font-size:16px;font-weight:600;letter-spacing:0;color:var(--muted)}
+
+/* Settings */
+.set .card{overflow:hidden}
+.line{display:flex;align-items:center;gap:12px;width:100%;min-height:62px;padding:9px 16px;border-bottom:1px solid var(--line)}
+.line:last-child{border:0}
+.line .tx b,.line .tx small{white-space:normal}
+.line>.val{font-size:14px;color:var(--accent-ink);font-weight:600}
+.sw{width:50px;height:30px;border-radius:30px;background:var(--sunk);border:2px solid var(--muted);position:relative;flex:none;transition:background .15s}
+.sw::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:var(--muted);left:5px;top:5px;transition:transform .2s var(--ease)}
+[aria-checked=true]>.sw{background:var(--accent);border-color:var(--accent)}
+[aria-checked=true]>.sw::after{background:var(--on-accent);transform:translateX(19px) scale(1.25)}
+
+/* The other app, where sharing starts */
+.feed{padding:0;background:#0d1a2b;color:#fff}
+.feed>svg.art{position:absolute;inset:0;width:100%;height:100%}
+.feed::after{content:"";position:absolute;inset:55% 0 0;background:linear-gradient(transparent,#000b)}
+.cap{position:absolute;left:18px;right:90px;bottom:40px;z-index:1;text-shadow:0 1px 6px #0008}
+.cap b{display:block;font-size:16px;margin-bottom:3px}
+.rail{position:absolute;right:12px;bottom:40px;z-index:1;display:grid;gap:12px;justify-items:center}
+.rail button{width:60px;min-height:64px;display:grid;justify-items:center;align-content:center;gap:4px;font-size:12px;font-weight:600;border-radius:18px;background:#0007}
+.apps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding-bottom:12px}
+.apps button,.apps div{display:grid;justify-items:center;gap:7px;font-size:12px;padding:8px 0;text-align:center}
+.apps i{width:56px;height:56px;border-radius:18px;background:var(--sunk);display:grid;place-items:center;overflow:hidden}
+.apps div{opacity:.45}
+.apps button{font-weight:700}
+
+.toast{position:absolute;left:14px;right:14px;bottom:100px;display:flex;align-items:center;gap:10px;min-height:54px;padding:4px 6px 4px 18px;border-radius:16px;background:#1a2433;color:#fff;box-shadow:0 10px 30px #0005;transform:translateY(24px);opacity:0;pointer-events:none;transition:.25s var(--ease);z-index:30}
+.toast.on{transform:none;opacity:1;pointer-events:auto}
+.sheet.on~.toast{bottom:auto;top:44px}
+.toast span{flex:1}.toast button{min-height:44px;padding:0 14px;color:#8dc0fb;font-weight:650}
+
+@media(max-width:1010px){.bench{grid-template-columns:250px auto;gap:34px}.tweak{grid-column:1;grid-row:2}.phone{grid-row:1/3;grid-column:2}}
+@media(max-width:700px){
+  .bench{display:block;padding:0;height:100%}
+  .phone{width:100%;height:100dvh;border-radius:0;box-shadow:none}
+  .bar{display:none}.view{padding-top:0}
+  .side{display:none}
+  .bench.menu .side{display:block;position:fixed;left:0;right:0;background:#dfe6ef;padding:18px 18px 8px;z-index:50}
+  .bench.menu .intro{top:0;bottom:0;overflow:auto;padding-bottom:180px}
+  .bench.menu .tweak{bottom:0;z-index:51;box-shadow:0 -6px 24px #0002}
+  .side p{margin-bottom:12px}.seg{margin-bottom:12px}
+  .demo-btn{display:block;position:fixed;right:0;top:42%;z-index:60;background:#1b2a40;color:#fff;padding:12px 7px;border-radius:12px 0 0 12px;font-size:12px;font-weight:600;writing-mode:vertical-rl}
+}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01s!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="bench" id="bench">
+  <section class="side intro">
+    <h1>anydl for Android</h1>
+    <p>A design demo. Tap the phone like a real one. Nothing is downloaded, and the names and sizes are samples.</p>
+    <h2>Try these</h2>
+    <div class="try" id="try"></div>
+  </section>
+  <main class="phone" id="phone">
+    <div class="bar" aria-hidden="true"><span>9:41</span><span>4G</span></div>
+    <section class="view" id="home"></section>
+    <section class="view set" id="settings" hidden></section>
+    <section class="view feed" id="feed" hidden></section>
+    <div class="scrim" id="scrim"></div>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true" tabindex="-1"></div>
+    <div class="toast" id="toast" role="status"></div>
+  </main>
+  <section class="side tweak">
+    <h2>Theme</h2><div class="seg" id="theme"></div>
+    <h2>Strip pieces</h2><div class="seg" id="pieces"></div>
+    <h2>Corners</h2><div class="seg" id="corners"></div>
+  </section>
+  <button class="demo-btn" id="demo">Demo menu</button>
+</div>
+<script>
+const $ = s => document.querySelector(s), phone = $('#phone');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const P = {
+  gear:'<path d="M4 7h7M17 7h3M4 17h3M13 17h7"/><circle cx="14" cy="7" r="3"/><circle cx="10" cy="17" r="3"/>',
+  back:'<path d="M20 12H4M10.5 5.5 4 12l6.5 6.5"/>', more:'<path d="M12 5.2v.1M12 12v.1M12 18.7v.1" stroke-width="3.2"/>',
+  pause:'<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="3.2"/>', play:'<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>',
+  retry:'<path d="M20 12a8 8 0 1 1-2.5-5.8M20 3.5v4.2h-4.2"/>', check:'<path d="m5.5 12.5 4.2 4.2 8.8-9.2" stroke-width="3"/>',
+  share:'<path d="M12 15V3.5M7.8 7.4 12 3.2l4.2 4.2M5 12.5V20h14v-7.5"/>', bin:'<path d="M4.5 7h15M9.5 7V4h5v3M6.5 7l1 13h9l1-13"/>',
+  heart:'<path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7.500a4.200 4.200 0 0 1 8 1.700C20 15 12 20 12 20z"/>', x:'<path d="m6 6 12 12M18 6 6 18"/>',
+  video:'<path d="M9 6.500v11l9-5.500z" fill="currentColor"/>', music:'<path d="M9.500 17.500V5.500l9-1.700v12"/><circle cx="7" cy="17.500" r="2.500"/><circle cx="16" cy="15.800" r="2.500"/>',
+  zip:'<path d="M5 8.500 7 4h10l2 4.500V20H5zM5 8.500h14M12 12v4.500M9.800 14.500l2.200 2.200 2.200-2.200"/>', doc:'<path d="M7 8h10M7 12h10M7 16h6"/>',
+  torrent:'<path d="M6 4v8a6 6 0 0 0 12 0V4M6 8h3.500M14.500 8H18M9.500 4v8a2.500 2.500 0 0 0 5 0V4"/>', image:'<path d="m4 17 5-6 4 4.500 2.500-2.500L20 17"/><circle cx="16" cy="8" r="1.700"/>'
+};
+const icon = (n, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+const logo = s => `<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#2a7de1"/><path d="M32 13v23M22 27.500l10 10 10-10M17 49h30" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+// File colours are the desktop app's.
+const COLOUR = {video:'#d64545', music:'#7a5bd0', zip:'#d98a00', doc:'#2e9e4f', torrent:'#2b8a3e', image:'#1799b5'};
+const NAME = {all:'All', video:'Video', music:'Music', image:'Pictures', file:'Files', torrent:'Torrents'};
+
+// Small drawn scenes stand in for video thumbnails.
+const A = {
+  hills:['#ffd9a0','#f3936b','<circle cx="70" cy="42" r="11" fill="#fff3d0"/><path d="M0 74 28 46l24 24 22-18 26 26v72H0z" fill="#4f7f73"/><path d="M0 96q30-22 58-6t42-6v66H0z" fill="#2f6455"/><path d="M0 116q36-18 100-2v36H0z" fill="#1d4a40"/><path d="M-4 119q46-19 108-3" stroke="#e8c58a" stroke-width="2" fill="none"/><path d="m26 105 40-1 5 3v6l-45 .500z" fill="#c8402f"/><path d="M30 107h6v3h-6zm9 0h6v3h-6zm9 0h6v3h-6z" fill="#ffe9b8"/>'],
+  sea:['#9fe0ee','#fbe3b9','<path d="M0 62h100v88H0z" fill="#1d8fa8"/><path d="M0 84q25-8 50 0t50 0v66H0z" fill="#46b3bf"/><path d="M0 108q28-13 56-3t44-5v50H0z" fill="#f2d49b"/><path d="M80 150Q74 96 86 58" stroke="#6b4a2c" stroke-width="4" fill="none"/><path d="M86 58q-22-12-34 4 18-6 34-4zq20-16 34 0-18-4-34 0zq-10-22-28-22 18 8 28 22zq8-20 24-20-14 8-24 20z" fill="#236b46"/>'],
+  night:['#141d3d','#53407a','<circle cx="24" cy="30" r="8" fill="#f4e9c6"/><path d="M0 96h14V70h16v18h12V54h18v28h12V64h16v24h12v62H0z" fill="#0c1229"/><path d="M18 76h3v3h-3zm6 8h3v3h-3zm22-22h3v3h-3zm6 10h3v3h-3zm-6 10h3v3h-3zm30-10h3v3h-3zm6 9h3v3h-3zM5 104h3v3H5zm18-3h3v3h-3zm44-6h3v3h-3z" fill="#ffd27a"/><path d="M0 128h100" stroke="#ff8f6b" stroke-width="2"/>'],
+  song:['#5b3fa8','#d0669a','<circle cx="50" cy="75" r="34" fill="#1b1330"/><circle cx="50" cy="75" r="24" fill="none" stroke="#ffffff30"/><circle cx="50" cy="75" r="12" fill="#ffcf70"/><circle cx="50" cy="75" r="2.500" fill="#1b1330"/>'],
+  temple:['#cfe6fb','#fdf0d8','<path d="M0 104q50-16 100 0v46H0z" fill="#7fa66a"/><path d="M22 104q0-40 28-40t28 40z" fill="#fff"/><path d="M42 52h16v12H42zM47 52l3-26 3 26z" fill="#e9eef4"/><path d="M16 102h68v8H16z" fill="#d9e1ea"/>']
+};
+let gid = 0;
+const art = n => { const [a, b, s] = A[n], id = 'g' + gid++; return `<svg class="art" viewBox="0 0 100 150" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="${a}"/><stop offset=".7" stop-color="${b}"/></linearGradient></defs><rect width="100" height="150" fill="url(#${id})"/>${s}</svg>`; };
+const pic = d => d.art ? `<span class="pic">${art(d.art)}${d.len ? `<span class="len num">${d.len}</span>` : ''}</span>`
+  : `<span class="pic" style="background:${COLOUR[d.type]};color:#fff">${icon(d.type, 28)}</span>`;
+const mb = n => n >= 1000 ? (n / 1000).toFixed(2) + ' GB' : (n < 10 ? n.toFixed(1) : Math.round(n)) + ' MB';
+const group = t => t === 'zip' || t === 'doc' ? 'file' : t;
+
+const SAMPLE = () => ({
+  run: [
+    {id:1, type:'video', art:'hills', len:'0:42', name:'Ella train ride at sunrise', from:'TikTok, 1080p', size:48, got:19, rate:.6},
+    {id:2, type:'torrent', name:'debian-13.8.0-amd64-netinst.iso', from:'Torrent, 87 peers', size:795, got:301, rate:4.8},
+    {id:3, type:'zip', name:'lecture-notes-semester-2.zip', from:'example.org', size:126, got:71, rate:0, paused:true}
+  ],
+  done: [
+    {id:11, type:'music', art:'song', len:'3:51', name:'Evening raga, live session', from:'YouTube, MP3', size:5.300, when:'Today, 09:12'},
+    {id:12, type:'image', art:'temple', name:'Anuradhapura in 8 pictures', from:'TikTok, 8 pictures', size:3.900, when:'Today, 08:40'},
+    {id:13, type:'video', art:'sea', len:'12:08', name:'Mirissa by drone', from:'YouTube, 1080p', size:214, when:'Yesterday'},
+    {id:14, type:'doc', name:'exam-timetable-2027.pdf', from:'example.org', size:1.200, when:'Yesterday'}
+  ]
+});
+const FOUND = {
+  video:{kind:'video', type:'video', art:'night', len:'0:28', name:'Colombo lights from the rooftop', site:'TikTok', by:'28 seconds',
+    opts:[['1080p','Best picture',31],['720p','Good on a phone',14],['480p','Saves data',7],['MP3','Sound only',1.100]]},
+  photos:{kind:'photos', type:'image', art:'hills', name:'Six stops on the hill country line', site:'TikTok', by:'6 pictures', arts:['hills','temple','sea','night','hills','sea']},
+  torrent:{kind:'torrent', type:'torrent', name:'Open film collection', site:'Torrent', by:'4 files, 142 seeds',
+    files:[['film-one-1080p.mp4',691],['film-two-1080p.mp4',842],['subtitles.zip',1.400],['readme.txt',0.100]]},
+  file:{kind:'file', type:'zip', name:'project-assets.zip', site:'example.org', by:'Can be paused and resumed', size:88},
+  private:{kind:'error', type:'video', name:'This post is private', site:'Instagram'}
+};
+let db = SAMPLE(), filter = 'all', clip = true, quality = '1080p', pieces = 8, nextId = 100, view = 'home', back = null;
+const prefs = {wifi:false, copied:true, notify:true};
+
+/* Home */
+const strip = d => {
+  const n = d.type === 'torrent' ? pieces * 5 : pieces;
+  return `<div class="strip${n > 20 ? ' many' : ''}" role="progressbar" aria-label="Progress" aria-valuenow="${pct(d)}">${Array.from({length:n}, (_, i) => `<i style="--f:${part(d, i, n)}"></i>`).join('')}</div>`;
+};
+// Each connection has its own pace; a torrent's pieces arrive in any order.
+const part = (d, i, n) => {
+  const p = d.got / d.size;
+  if (d.type === 'torrent') { const x = Math.sin((i + 1) * 127.1 + d.id * 311.7) * 43758.5453; return x - Math.floor(x) < p ? 1 : 0; }
+  return Math.max(0, Math.min(1, p + (((i * 5 + d.id * 3) % 8) / 8 - .44) * .55 * Math.sin(Math.PI * p))).toFixed(3);
+};
+const pct = d => Math.floor(d.got / d.size * 100);
+const left = d => { const s = (d.size - d.got) / d.rate; return s > 90 ? Math.round(s / 60) + ' min left' : Math.max(1, Math.round(s)) + ' s left'; };
+const status = d => d.error ? `<span class="bad">${esc(d.error)}</span><span></span>`
+  : `<span><b>${pct(d)}%</b> of ${mb(d.size)}</span>` + (d.waiting ? '<span class="wait">Waiting for Wi-Fi</span>' : d.paused ? '<span class="wait">Paused</span>' : `<span>${d.rate.toFixed(1)} MB/s, ${left(d)}</span>`);
+const toggleIcon = d => d.error ? 'retry' : d.paused || d.waiting ? 'play' : 'pause';
+const toggleName = d => d.error ? 'Try again' : d.paused || d.waiting ? 'Resume' : 'Pause';
+const running = d => `<article class="card run ${d.paused || d.waiting ? 'paused' : ''}" data-id="${d.id}">
+  <div style="display:flex;gap:8px;align-items:center"><button class="open" data-do="detail" data-id="${d.id}">${pic(d)}<span class="tx"><b>${esc(d.name)}</b><small>${esc(d.from)}</small></span></button>
+  <button class="go" data-do="toggle" data-id="${d.id}" aria-label="${toggleName(d)} ${esc(d.name)}">${icon(toggleIcon(d), 22)}</button></div>
+  ${strip(d)}<div class="nums num">${status(d)}</div></article>`;
+
+function home() {
+  const keep = $('#home .scroll')?.scrollTop || 0;
+  const typed = $('#link')?.value || '';
+  const kinds = ['all', ...new Set(db.done.map(d => group(d.type)))];
+  if (!kinds.includes(filter)) filter = 'all';
+  const done = db.done.filter(d => filter === 'all' || group(d.type) === filter);
+  const speed = db.run.reduce((n, d) => n + (busy(d) ? d.rate : 0), 0);
+  const none = !db.run.length && !db.done.length;
+  $('#home').innerHTML = `<header class="top"><h1>Downloads</h1><button class="ico" data-do="settings" aria-label="Settings">${icon('gear')}</button></header>
+  <div class="scroll">
+    ${clip && prefs.copied ? `<div class="clip"><span class="tx"><b>Download the link you copied?</b><small>tiktok.com, video</small></span><button class="pill" data-do="clip">Download</button><button class="ico" data-do="noclip" aria-label="Dismiss" style="margin:0 -4px 0 -10px">${icon('x', 20)}</button></div>` : ''}
+    ${none ? `<div class="empty">${logo(76)}<h2>Save anything from a link</h2><p>In TikTok, YouTube or your browser, tap Share and pick anydl. Or paste a link below.</p></div>` : ''}
+    ${db.run.length ? `<div class="head"><h2>Downloading</h2><span class="num" id="total">${speed ? speed.toFixed(1) + ' MB/s' : 'All paused'}</span></div>${db.run.map(running).join('')}` : ''}
+    ${db.done.length ? `<div class="head"><h2>Finished</h2></div>
+      <div class="filters">${kinds.map(k => `<button data-do="filter" data-k="${k}" aria-pressed="${k === filter}">${NAME[k]}</button>`).join('')}</div>
+      <div class="card done">${done.map(d => `<div class="item"><button class="open" data-do="detail" data-id="${d.id}">${pic(d)}<span class="tx"><b>${esc(d.name)}</b><small class="num">${mb(d.size)}, ${d.when}</small></span></button><button class="ico" data-do="detail" data-id="${d.id}" aria-label="Options for ${esc(d.name)}">${icon('more')}</button></div>`).join('')}</div>` : ''}
+  </div>
+  <div class="linkbar"><form id="form"><input id="link" type="url" inputmode="url" aria-label="Link" placeholder="Paste a link or magnet" autocomplete="off"><button class="pill" type="submit">Paste</button></form></div>`;
+  $('#home .scroll').scrollTop = keep;
+  $('#link').value = typed;
+  $('#link').oninput = e => $('#form .pill').textContent = e.target.value ? 'Find' : 'Paste';
+  $('#form').onsubmit = e => { e.preventDefault(); const v = $('#link').value; $('#link').value = ''; $('#link').blur(); find(/^magnet:|torrent/.test(v) ? 'torrent' : /\.(zip|pdf|apk|exe)/.test(v) ? 'file' : /photo/.test(v) ? 'photos' : 'video'); };
+}
+const busy = d => !d.paused && !d.waiting && !d.error;
+
+/* Settings */
+function settings() {
+  const sw = (k, t, s) => `<button class="line" role="switch" aria-checked="${prefs[k]}" data-do="pref" data-k="${k}"><span class="tx"><b>${t}</b><small>${s}</small></span><i class="sw"></i></button>`;
+  const go = (t, s, v) => `<button class="line" data-do="soon"><span class="tx"><b>${t}</b><small>${s}</small></span><span class="val">${v}</span></button>`;
+  $('#settings').innerHTML = `<header class="top" style="padding-left:6px"><button class="ico" data-do="home" aria-label="Back">${icon('back')}</button><h1>Settings</h1></header><div class="scroll" style="padding-bottom:24px">
+  <div class="head"><h2>Saving</h2></div><div class="card">${go('Folder','Where finished files go','Download/anydl')}<button class="line" data-do="quality"><span class="tx"><b>Video quality</b><small>Picked for you each time; you can still change it</small></span><span class="val">${quality}</span></button></div>
+  <div class="head"><h2>Data and speed</h2></div><div class="card">${sw('wifi','Only on Wi-Fi','Downloads wait when you are on mobile data')}${go('Connections per file','More can be faster on slow servers','8')}${go('Torrent sharing','Stop uploading when the download ends','Stop')}</div>
+  <div class="head"><h2>Convenience</h2></div><div class="card">${sw('copied','Offer copied links','When you open anydl with a link copied')}${sw('notify','Tell me when it is done','A notification with Open and Share')}</div>
+  <div class="head"><h2>Accounts</h2></div><div class="card">${go('Site sign-ins','For posts only you can see','None')}</div></div>`;
+}
+
+/* Sheets */
+let opener;
+function sheet(html, label) {
+  if (!$('#sheet').classList.contains('on')) opener = document.activeElement;
+  $('#sheet').innerHTML = html; $('#sheet').setAttribute('aria-label', label);
+  $('#sheet').classList.add('on'); $('#scrim').classList.add('on'); $('#sheet').focus({preventScroll:true});
+}
+function close() { clearTimeout(finding); current = null; $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); if (opener?.isConnected) opener.focus({preventScroll:true}); }
+let finding, current, pick, open;
+function find(kind) {
+  clip = false; if (view === 'home') home();
+  sheet(`<div class="sbody"><div class="what"><span class="pic sk"></span><div style="flex:1"><h2>Finding it</h2><p>This usually takes a few seconds</p></div></div>
+    ${[1,2,3].map(() => '<div class="sk" style="height:54px;border-radius:14px;margin-bottom:8px"></div>').join('')}</div><div class="sfoot"><button class="quiet" data-do="close">Cancel</button></div>`, 'Finding the link');
+  finding = setTimeout(() => { current = FOUND[kind]; pick = current.kind === 'video' ? Math.max(0, current.opts.findIndex(o => o[0] === quality)) : new Set((current.arts || current.files || []).map((_, i) => i)); choose(); }, 1300);
+}
+const mark = sq => `<span class="dot ${sq ? 'sq' : ''}">${icon('check', 14)}</span>`;
+function choose() {
+  const c = current, top = $('#sheet .sbody')?.scrollTop || 0; let body = '', size = 0, label = 'Download';
+  if (c.kind === 'error') return sheet(`<div class="sbody"><div class="what">${pic(c)}<div><h2>${c.name}</h2><p>${c.site}</p></div></div><div class="note">Only people the owner allows can see it. If that includes you, sign in to ${c.site} and anydl will try again.</div></div>
+    <div class="sfoot"><button class="big" data-do="soon">Sign in to ${c.site}</button><button class="quiet" data-do="close">Close</button></div>`, c.name);
+  if (c.kind === 'video') {
+    size = c.opts[pick][2]; label = c.opts[pick][0] === 'MP3' ? 'Download sound' : 'Download video';
+    body = `<div class="opts" role="radiogroup" aria-label="Quality">${c.opts.map(([n, s, m], i) => `<button class="opt" role="radio" aria-checked="${i === pick}" data-do="opt" data-i="${i}">${mark()}<span class="tx"><b>${n}</b><small>${n === quality ? s + ', your usual' : s}</small></span><span class="num">${mb(m)}</span></button>`).join('')}</div>`;
+  } else if (c.kind === 'photos') {
+    size = pick.size * .5; label = `Save ${pick.size} picture${pick.size === 1 ? '' : 's'}`;
+    body = `<div class="grid">${c.arts.map((a, i) => `<button role="checkbox" aria-checked="${pick.has(i)}" aria-label="Picture ${i + 1}" data-do="tick" data-i="${i}">${art(a)}${mark()}</button>`).join('')}</div>`;
+  } else if (c.kind === 'torrent') {
+    size = [...pick].reduce((n, i) => n + c.files[i][1], 0); label = `Download ${pick.size} file${pick.size === 1 ? '' : 's'}`;
+    body = `<div class="opts">${c.files.map(([n, m], i) => `<button class="opt" role="checkbox" aria-checked="${pick.has(i)}" data-do="tick" data-i="${i}">${mark(1)}<span class="tx"><b>${n}</b></span><span class="num">${mb(m)}</span></button>`).join('')}</div>`;
+  } else size = c.size;
+  const none = c.kind !== 'video' && c.kind !== 'file' && !pick.size;
+  sheet(`<div class="sbody"><div class="what">${pic(c)}<div><h2>${c.name}</h2><p>${c.site}, ${c.by}</p></div></div>${body}</div>
+    <div class="sfoot"><button class="big num" data-do="start" ${none ? 'disabled' : ''}>${none ? 'Pick at least one' : `${label}, ${mb(size)}`}</button><button class="quiet" data-do="later" ${none ? 'disabled' : ''}>Wait for Wi-Fi</button></div>`, c.name);
+  $('#sheet .sbody').scrollTop = top; current.total = size;
+}
+function start(waiting) {
+  const c = current; let type = c.type, from = c.site;
+  if (c.kind === 'video') { quality = c.opts[pick][0]; from += ', ' + quality; if (quality === 'MP3') type = 'music'; }
+  if (c.kind === 'photos') from += `, ${pick.size} pictures`;
+  waiting = waiting || prefs.wifi;
+  db.run.unshift({id:nextId++, type, art:c.art, len:c.len, name:c.name, from, size:c.total, got:0, rate:c.kind === 'torrent' ? 9 : 3.400, waiting});
+  close(); home();
+  toast(waiting ? 'Will start on Wi-Fi' : 'Downloading', view === 'feed' ? ['View', () => show('home')] : null);
+}
+function detail(id) {
+  const d = db.run.find(x => x.id === id), f = d || db.done.find(x => x.id === id); if (!f) return; open = id;
+  sheet(`<div class="sbody"><div class="what">${pic(f)}<div style="min-width:0"><h2>${esc(f.name)}</h2><p>${esc(f.from)}</p></div></div>
+  ${d ? `<div class="run ${d.paused || d.waiting ? 'paused' : ''}" style="padding:0 0 16px" data-live="${id}"><p class="speed num">${busy(d) ? d.rate.toFixed(1) + ' <small>MB/s</small>' : d.error ? 'Stopped' : d.waiting ? 'Waiting' : 'Paused'}</p>${strip(d)}<div class="nums num">${status(d)}</div></div>`
+      : `<div class="acts"><button data-do="soon">${icon('play', 22)}Open</button><button data-do="soon">${icon('share', 22)}Share</button><button data-do="remove" data-id="${id}">${icon('bin', 22)}Delete</button></div>`}
+  <dl class="facts">${d ? `<dt>${d.type === 'torrent' ? 'Peers' : 'Connections'}</dt><dd class="num">${busy(d) ? (d.type === 'torrent' ? 87 : pieces) : 0}</dd>` : `<dt>Size</dt><dd class="num">${mb(f.size)}</dd><dt>Finished</dt><dd>${f.when}</dd>`}<dt>Folder</dt><dd>Download/anydl</dd></dl></div>
+  <div class="sfoot">${d ? `<button class="big" data-do="toggle" data-id="${id}">${toggleName(d)}</button><button class="quiet red" data-do="remove" data-id="${id}">Remove download</button>` : '<button class="quiet" data-do="close">Close</button>'}</div>`, f.name);
+}
+
+/* The app you share from */
+function feed(kind) {
+  back = kind; const c = FOUND[kind];
+  $('#feed').innerHTML = `${art(c.art)}<div class="cap"><b>${c.name}</b><span>A sample post in a video app</span></div><div class="rail"><button data-do="soon">${icon('heart', 28)}Like</button><button data-do="sharemenu">${icon('share', 28)}Share</button></div>`;
+  show('feed');
+}
+function shareMenu() {
+  const other = ['Messages','Email','Notes'].map(n => `<div><i>${icon(n === 'Notes' ? 'doc' : 'share')}</i>${n}</div>`).join('');
+  sheet(`<div class="sbody"><h2 style="font-size:17px;margin:4px 0 14px">Share to</h2><div class="apps"><button data-do="toanydl"><i>${logo(56)}</i>anydl</button>${other}</div></div><div class="sfoot"></div>`, 'Share to');
+}
+function show(v) { close(); view = v; for (const n of ['home','settings','feed']) $('#' + n).hidden = n !== v; phone.classList.toggle('on-photo', v === 'feed'); $('#toast').classList.remove('on'); if (v === 'home') home(); if (v === 'settings') settings(); }
+let tt; function toast(text, act) {
+  $('#toast').innerHTML = `<span>${text}</span>${act ? `<button>${act[0]}</button>` : ''}`; if (act) $('#toast button').onclick = () => { $('#toast').classList.remove('on'); act[1](); };
+  $('#toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('#toast').classList.remove('on'), 5000);
+}
+
+const DO = {
+  settings: () => show('settings'), home: () => show('home'), close, clip: () => find('video'), noclip: () => { clip = false; home(); },
+  filter: b => { filter = b.dataset.k; home(); $(`[data-k=${filter}]`).focus({preventScroll:true}); },
+  detail: b => detail(+b.dataset.id),
+  toggle: b => { const d = db.run.find(x => x.id === +b.dataset.id); if (!d) return; const stop = busy(d); d.error = null; d.waiting = false; d.paused = stop; if (!d.rate) d.rate = 3.100; home(); if ($('#sheet').classList.contains('on')) detail(d.id); },
+  remove: b => { const id = +b.dataset.id, list = db.run.some(d => d.id === id) ? 'run' : 'done', i = db[list].findIndex(d => d.id === id), [d] = db[list].splice(i, 1); close(); home(); toast(list === 'run' ? 'Download removed' : 'File deleted', ['Undo', () => { db[list].splice(i, 0, d); home(); }]); },
+  opt: b => { pick = +b.dataset.i; choose(); $(`[data-do=opt][data-i="${pick}"]`).focus({preventScroll:true}); },
+  tick: b => { const i = +b.dataset.i; pick.has(i) ? pick.delete(i) : pick.add(i); choose(); $(`[data-do=tick][data-i="${i}"]`).focus({preventScroll:true}); },
+  start: () => start(false), later: () => start(true), sharemenu: shareMenu, toanydl: () => find(back),
+  pref: b => { prefs[b.dataset.k] = !prefs[b.dataset.k]; const y = $('#settings .scroll').scrollTop; settings(); $('#settings .scroll').scrollTop = y; $(`#settings [data-k=${b.dataset.k}]`).focus({preventScroll:true}); },
+  quality: () => { const q = ['1080p','720p','480p','MP3']; quality = q[(q.indexOf(quality) + 1) % 4]; settings(); $('[data-do=quality]').focus({preventScroll:true}); },
+  soon: () => toast('Not part of this demo')
+};
+phone.addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (b) DO[b.dataset.do](b); });
+$('#scrim').onclick = close;
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') return close();
+  if (e.key !== 'Tab' || !$('#sheet').classList.contains('on')) return;
+  const all = [...$('#sheet').querySelectorAll('button:not([disabled])')], a = document.activeElement;
+  if (e.shiftKey ? a === all[0] || a === $('#sheet') : a === all.at(-1)) { e.preventDefault(); (e.shiftKey ? all.at(-1) : all[0]).focus(); }
+});
+
+/* Fake progress: only numbers and bars change, so nothing moves under a finger. */
+setInterval(() => {
+  let ended = false;
+  for (const d of db.run) {
+    if (!busy(d)) continue;
+    d.rate = Math.max(.3, d.rate * (1 + (Math.random() - .5) * .12)); d.got += d.rate * .5;
+    if (d.got >= d.size) { d.got = d.size; d.end = ended = true; }
+  }
+  if (ended) {
+    for (const d of db.run.filter(d => d.end)) { db.done.unshift({...d, when:'Just now', end:undefined}); if (prefs.notify) toast(`Finished: ${esc(d.name)}`); if (open === d.id && !current && $('[data-live]')) detail(-1), close(); }
+    db.run = db.run.filter(d => !d.end); if (view === 'home') home(); return;
+  }
+  const draw = (box, d) => { const s = box.querySelectorAll('.strip i'); s.forEach((el, i) => el.style.setProperty('--f', part(d, i, s.length))); box.querySelector('.strip').setAttribute('aria-valuenow', pct(d)); box.querySelector('.nums').innerHTML = status(d); };
+  for (const d of db.run.filter(busy)) {
+    const card = $(`#home article[data-id="${d.id}"]`), live = $(`[data-live="${d.id}"]`);
+    if (card) draw(card, d);
+    if (live) { draw(live, d); live.querySelector('.speed').innerHTML = d.rate.toFixed(1) + ' <small>MB/s</small>'; }
+  }
+  const all = db.run.reduce((n, d) => n + (busy(d) ? d.rate : 0), 0); if ($('#total')) $('#total').textContent = all ? all.toFixed(1) + ' MB/s' : 'All paused';
+}, 500);
+
+/* The bench */
+const TRY = [
+  ['Save a video from TikTok','Share, pick anydl, tap Download', () => feed('video')],
+  ['Save a photo post','Pick which pictures to keep', () => feed('photos')],
+  ['Open a torrent','Choose files before it starts', () => { show('home'); find('torrent'); }],
+  ['Paste a file link','A normal download', () => { show('home'); find('file'); }],
+  ['When it fails','A private post, and a lost connection', () => { db = SAMPLE(); db.run[0].error = 'Connection lost. Tap to try again'; show('home'); find('private'); }],
+  ['First time open','Nothing downloaded yet', () => { db = {run:[], done:[]}; clip = false; show('home'); }],
+  ['Start again','Back to the sample downloads', () => { db = SAMPLE(); clip = true; filter = 'all'; show('home'); }]
+];
+$('#try').innerHTML = TRY.map(([a, b], i) => `<button data-t="${i}"><b>${a}</b><small>${b}</small></button>`).join('');
+$('#try').onclick = e => { const b = e.target.closest('button'); if (b) { menu(false); $('#home').innerHTML = ''; TRY[b.dataset.t][2](); } };
+function choice(id, items, now, set) { const el = $(id); const paint = v => el.innerHTML = items.map(([k, n]) => `<button data-v="${k}" aria-pressed="${k == v}">${n}</button>`).join(''); paint(now); set(now); el.onclick = e => { const b = e.target.closest('button'); if (b) { paint(b.dataset.v); set(b.dataset.v); } }; }
+const q = new URLSearchParams(location.search);
+choice('#theme', [['light','Light'],['dark','Dark']], q.get('theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'), v => phone.classList.toggle('dark', v === 'dark'));
+choice('#pieces', [[4,'4'],[8,'8'],[16,'16']], 8, v => { pieces = +v; home(); });
+choice('#corners', [['sharp','Sharp'],['soft','Soft'],['round','Round']], 'soft', v => { const [a, b, c] = {sharp:[8,10,16],soft:[14,20,28],round:[20,28,36]}[v]; for (const [k, n] of [['ctl',a],['card',b],['sheet',c]]) phone.style.setProperty('--r-' + k, n + 'px'); });
+function menu(on) { $('#bench').classList.toggle('menu', on); $('#demo').textContent = on ? 'Close menu' : 'Demo menu'; }
+$('#demo').onclick = () => menu(!$('#bench').classList.contains('menu'));
+show('home');
+</script>
+</body>
+</html>
