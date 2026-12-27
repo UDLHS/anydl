@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.9 (2026-12-28)
 
 - **Download this video now gets the video on sites with a player from another site.** anydl used to offer the player's web page as an .html file. It now takes the video the browser is playing, with all its qualities, and names it after the page. If it can't find a video, it says so and doesn't offer the page.
 - Many video servers only answer their own player. anydl now tells them which player the video came from, both when it looks at the video and when it downloads it.

@@ -18,8 +18,8 @@ android {
         applicationId = "io.github.udlhs.anydl"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         // curl_cffi is published for 64-bit ARM Android only.
         ndk { abiFilters += "arm64-v8a" }
     }
