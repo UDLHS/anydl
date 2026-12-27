@@ -89,6 +89,12 @@ Unit tests cover which links count as a single video, reading a video page, and 
 
 A separate copy of the app was driven through its real window with a 42-second video, on a slow connection: Download File Info was ready after 1.1 s and 0.8 s, against 20.5 s and 9.8 s with the previous version. Title, length and sizes matched yt-dlp's own answer, and the 1080p download finished with picture and sound. Four other public links were read directly: three videos in 1.1 to 2.1 s, and a link to a video that doesn't exist was left to yt-dlp. Not checked in the window: live, private and age-restricted videos, and Shorts.
 
+### Videos in players from another site (0.1.9)
+
+Tests cover keeping the media of each frame apart, also after Chrome puts the extension to sleep, choosing the video among the addresses a page played, and sending the player's address with each request. 73 engine tests, 21 app tests and 41 Node tests pass.
+
+A separate copy of the app was driven through its real window with the real extension, in a temporary browser profile. The test page held a player from another host, and its video server refused requests without the player's address. The video was saved whole in every quality, and also when there was only one. With no video to find, anydl showed an error and didn't offer the page. The same was then checked by hand on a real site. Not covered: subtitles in a separate file, copy-protected video, and finding these videos from a pasted page link.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.
