@@ -1,6 +1,6 @@
 # anydl desktop app
 
-The window, queue, tray icon and browser bridge on top of the [engine](../engine/), built with Tauri 2. This page is for developers. To use anydl, read the [guides](../docs/getting-started.md).
+The window, queue, tray icon and browser bridge on top of the [engine](../engine/), built with Tauri 2. This page is for developers. [CONTRIBUTING.md](../CONTRIBUTING.md) covers setting up and testing, and [Architecture](../docs/development/architecture.md) shows how the parts fit together. To use anydl, read the [guides](../docs/getting-started.md).
 
 ## Build
 
@@ -13,11 +13,35 @@ The installer lands in `src-tauri\target\release\bundle\nsis`. For the program a
 
 It finds the media tools in a `tools` folder at the top of the repository, in the folder anydl installed them to, or on your PATH. Plain files work without them.
 
+### Run beside your own anydl
+
+A normal build has the same ID as the installed app. It opens the same download list, and only one of the two can run at a time. To test with an empty list, give your build another ID in a file such as `src-tauri/target/test.json`, which Git ignores:
+
+```json
+{"identifier":"dev.anydl.mytest"}
+```
+
+```powershell
+npx @tauri-apps/cli@2 build --no-bundle --config src-tauri/target/test.json
+```
+
+Its data is then in `%APPDATA%\dev.anydl.mytest`. The browser can only reach one copy, because both use port 47321. Quit the installed app before you test the extension.
+
+### See the window without building
+
+The window also runs in a normal browser, with sample data. From the top of the repository:
+
+```powershell
+python -m http.server 8000
+```
+
+Then open `http://localhost:8000/app/ui/index.html`. The files are built into the program, so build again to see a change in the real app.
+
 ## Code map
 
 | Path | What it does |
 |---|---|
-| `ui/` | The window, in plain JavaScript. Open `ui/index.html` through a web server to see it with sample data |
+| `ui/` | The window, in plain JavaScript. There is no framework and no build step |
 | `src-tauri/src/main.rs` | Commands, tray and start-up |
 | `src-tauri/src/jobs.rs` | Download list and queue |
 | `src-tauri/src/inspect.rs` | Finds out what a link is |
@@ -26,6 +50,21 @@ It finds the media tools in a `tools` folder at the top of the repository, in th
 | `src-tauri/src/tools.rs`, `updater.rs` | Media tools and yt-dlp updates |
 | `src-tauri/src/assoc.rs` | Magnet links and `.torrent` files in Windows |
 | `src-tauri/src/grab.rs` | Site Grabber |
+
+To add a command that the window can call, write it in `main.rs`, add it to `generate_handler!` there, and give it a pretend answer in `mock` in `ui/app.js`.
+
+## The browser extension
+
+It is in [`extension/`](../extension/), in plain JavaScript without a build step. The installer copies that whole folder, so keep notes and tests out of it.
+
+| File | What it does |
+|---|---|
+| `background.js` | Takes over downloads, remembers the media each tab and frame played, sends everything to the app |
+| `content.js` | The download button on videos |
+| `youtube.js` | Runs inside YouTube's page and reads the player's title and qualities |
+| `popup.html`, `popup.js` | Settings, pairing and the connection state |
+
+`tests/handoff.cjs`, `tests/players.cjs` and `tests/youtube.cjs` run these files with a pretend browser.
 
 ## What the installer does
 
@@ -66,4 +105,4 @@ The queue and resume metadata may contain private URLs. Keep the application dat
 
 ## Lab pages
 - `lab/classic-layout.html`: the approved design demo.
-- `lab/extension-test.html`: tests the video button without installing the extension. Serve the project folder and open the page.
+- `lab/extension-test.html`: tests the video button without installing the extension. Start the web server as [above](#see-the-window-without-building) and open `http://localhost:8000/app/lab/extension-test.html`.

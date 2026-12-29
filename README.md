@@ -176,16 +176,18 @@ The Android app can't do everything yet. See [what's missing](mobile/README.md#t
 | [`mobile/`](mobile/) | Android app, with [its own releases](https://github.com/UDLHS/anydl/releases?q=mobile) |
 | [`tests/`](tests/) | Browser handover and crash recovery tests |
 | [`bench/`](bench/) | Speed comparisons with curl, aria2 and IDM |
-| [`docs/development/`](docs/development/) | Research notes and the 0.1.2 engineering review |
+| [`docs/development/`](docs/development/) | [Architecture](docs/development/architecture.md), [releasing](docs/development/releasing.md) and research notes |
 
-You need the Rust toolchain and Node.js:
+**Want to help?** Start with [CONTRIBUTING.md](CONTRIBUTING.md). It covers setting up, testing and pull requests for each part.
+
+To build the Windows installer, you need the Rust toolchain and Node.js:
 
 ```powershell
 cd app
 npx @tauri-apps/cli@2 build --bundles nsis
 ```
 
-[CONTRIBUTING.md](CONTRIBUTING.md) covers the tests and pull requests, and [VERIFICATION.md](VERIFICATION.md) lists what has been tested and what hasn't.
+[VERIFICATION.md](VERIFICATION.md) lists what has been tested and what hasn't.
 
 ## Responsible use
 
