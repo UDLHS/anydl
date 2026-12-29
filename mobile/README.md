@@ -2,6 +2,8 @@
 
 The mobile version of anydl: share a link from any app, pick a quality, and it downloads in the background.
 
+**Using it?** Read the [Android walkthrough](../README.md#android-walkthrough). **Working on it?** Go to [Code map](#code-map), [Build](#build) and [Tests](#tests), and read [CONTRIBUTING.md](../CONTRIBUTING.md).
+
 ## Install
 
 1. On the phone, download `anydl-mobile-….apk` from the [mobile releases](https://github.com/UDLHS/anydl/releases?q=mobile). It needs Android 11 or newer and a 64-bit ARM processor, which nearly every phone since 2018 has.
@@ -124,7 +126,9 @@ yt-dlp knows many sites, but not all. When it finds nothing on a page:
 - Only yt-dlp updates like this. `curl_cffi`, `yt-dlp-ejs` and the rest come with anydl. If a new yt-dlp needs a newer `curl_cffi`, anydl needs a release.
 - The code is in [`updates.py`](android/app/src/main/python/updates.py). Settings shows the version under "Video site support".
 
-Checked on a TECNO POVA 5 (Android 14):
+### What was checked
+
+On a TECNO POVA 5 (Android 14):
 
 | What | Result |
 |---|---|
@@ -146,6 +150,33 @@ Checked on a TECNO POVA 5 (Android 14):
 | Torrent, 680 MB from one PC over USB | Whole, with a pause; all files identical |
 | Both kinds of Remove, Clear, and Undo | Only the download's own files go |
 
+## Code map
+
+Kotlin, in [`android/app/src/main/java/io/github/udlhs/anydl/`](android/app/src/main/java/io/github/udlhs/anydl/):
+
+| File | What it does |
+|---|---|
+| `App.kt` | Start-up, and whether the phone is on Wi-Fi |
+| `MainActivity.kt` | The main window, and the sheet that opens after Share |
+| `Screens.kt`, `Sheets.kt`, `SettingsScreen.kt` | The list, the sheets that slide up, and the settings |
+| `Look.kt`, `Parts.kt` | Colours, text styles and shared pieces of the screens |
+| `Engine.kt` | Sends messages to the Rust code, and asks Python about videos |
+| `Model.kt`, `Downloads.kt` | What a download is, and the list on screen |
+| `DownloadService.kt` | Keeps downloads running in the background |
+| `Muxer.kt` | Joins picture and sound into one MP4 |
+| `Played.kt` | Notes the videos that a web page loads |
+| `BrowserActivity.kt`, `Sites.kt` | anydl's own browser, and the sign-ins |
+| `PlayerActivity.kt`, `PlayerService.kt` | The player |
+| `Files.kt`, `Pictures.kt` | Opening and sharing files, and small pictures |
+| `Updates.kt` | Keeps yt-dlp new |
+| `Settings.kt`, `LicencesActivity.kt` | The saved choices, and the licences page |
+
+Python, in [`android/app/src/main/python/`](android/app/src/main/python/): `lookup.py` finds the qualities of a video, and `updates.py` updates yt-dlp.
+
+Rust, in [`core/src/`](core/src/): `jobs.rs` is the download list, `pieces.rs` downloads videos in small pieces, and `android.rs` is what Kotlin calls. Kotlin sends small JSON messages such as `{"do":"pause","id":3}` and gets `{"ok":…}` or `{"error":"…"}` back. To add one, extend the `match` in `jobs.rs` and call it with `Engine.ask`.
+
+## Build
+
 The app ID is `io.github.udlhs.anydl` and can't be changed any more. Debug builds add `.test`, so they sit beside the real app as "anydl test".
 
 You need Android Studio with SDK 36 and NDK 28.2.13676358, Python 3.13, and Rust with the Android target:
@@ -160,6 +191,12 @@ Then open `mobile/android` in Android Studio and press Run, or:
 cd mobile/android
 ./gradlew.bat :app:assembleDebug
 ```
+
+Outside Android Studio, Gradle needs `JAVA_HOME` and `ANDROID_HOME`. The APK is in `mobile/android/app/build/outputs/apk/debug`. It runs only on a 64-bit ARM phone, so the usual emulator on a PC can't run it. Gradle builds the Rust part by itself.
+
+You don't need the signing key for this. Debug builds are signed with your own test key.
+
+## Tests
 
 The download list has its own tests, which run on the PC:
 

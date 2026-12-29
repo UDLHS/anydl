@@ -1,0 +1,45 @@
+name: Something doesn't work
+description: Report a problem in anydl for Windows, Android or the browser extension
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [troubleshooting guide](https://github.com/UDLHS/anydl/blob/main/docs/troubleshooting.md) may already have the answer.
+        **Leave out** pairing codes, cookies and private links. Report security problems as described in [SECURITY.md](https://github.com/UDLHS/anydl/blob/main/SECURITY.md).
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where does it happen?
+      options:
+        - Windows app
+        - Browser extension
+        - Android app
+        - Command line
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: anydl version
+      description: "Windows: Help → About anydl. Android: at the bottom of Settings."
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows or Android version, and browser or phone model
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: The steps, and the site or kind of link. A public link that shows the problem helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Copy the exact message. A screenshot of the progress window helps, because it shows the server's answer.
+    validations:
+      required: true

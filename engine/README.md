@@ -1,6 +1,6 @@
 # anydl engine
 
-Rust engine shared by the CLI and desktop application.
+The download engine, in Rust. The Windows app, the Android app and the command-line tool all use it. This page covers the command line and how the engine works. [Architecture](../docs/development/architecture.md) shows how it fits with the other parts.
 
 ## Build
 ```powershell
@@ -58,34 +58,58 @@ anydl --cookies-from-browser edge <instagram link>   # sites that need you logge
 - **Honest limit:** on a slow line (about 1 MB/s here), one good server already fills it. Mirrors help when the server you're sent to is slower than your line.
 
 ## What it does today
-- **Dynamic segmentation:** a free connection takes the largest piece still downloading and splits it in half.
+- **Dynamic segmentation:** a free connection takes a range nobody has started, or splits the one that would finish last.
 - **Adaptive connections:** starts with 8 and tries 4 more at a time, keeping them only if total speed rises by more than 10%. Re-checks every 30 s.
 - **Keep-alive chunks:** each connection asks for about 4 s of data at a time and reuses the same connection, so splitting never drops a connection.
 - **Handles "too busy" replies:** on a 429/503 it drops to what the server tolerates and honors `Retry-After`, then probes back up by one connection every 5 s.
-- **Writes straight into the final file** (sparse on NTFS). There's no "assembling" step at the end.
+- **Writes into one file from the start** (`<name>.anydl-part`, sparse on NTFS) and renames it when it is complete. There's no "assembling" step at the end.
 - **Resume** checks the original and final URLs, length, byte partition and validators. Segmented transfers require a strong ETag or an eligible Last-Modified date. The final URL must be the same, or differ only in a signed link's signature parameters with the same strong ETag (an ETag only identifies a version of one resource, RFC 9110 §8.8.3). A conflicting or unverifiable partial is preserved, and a separate file is created with a numbered suffix. Do not manually edit partials or sidecars.
 - **Credentials stay with their site.** Authorization and Proxy-Authorization go only to the origin they were given for; cookies follow RFC 6265 domain, path, Secure and expiry rules for every request. Worker connections never follow redirects: a link that starts redirecting mid-download goes through the same identity check as a refresh.
 - **Checkpoints:** received data is written at least every second and progress saved every second while it arrives, so a hard kill loses about one to two seconds of transfer.
 - **Finds links anywhere:** pasted text, clipboard or files.
 - **Recognizes every link type:** direct file, web page, HLS/DASH stream, torrent or magnet.
-- **Uses Windows' own TLS (Schannel)**, like curl and Edge. It identifies honestly first and uses a browser user agent only if the server refuses.
+- **Uses Windows' own TLS (Schannel)**, like curl and Edge. On Android it uses rustls. It identifies honestly first and uses a browser user agent only if the server refuses.
 
 ## Code map
-- `src/main.rs`: command line and link handling
-- `src/resolve.rs`: pulls links out of text and decides what each one is
-- `src/probe.rs`: size, range support and file name
-- `src/engine.rs`: segment scheduler, workers, controller, disk writes
-- `src/meta.rs`: resume file and resource identity
-- `src/auth.rs`: credentials and per-request cookie scoping
+
+| File | What it does |
+|---|---|
+| `src/main.rs` | The command line |
+| `src/lib.rs` | The modules that the apps use, and the version |
+| `src/resolve.rs` | Pulls links out of text and decides what each one is |
+| `src/probe.rs` | Size, range support and file name |
+| `src/engine.rs` | Shares a file among connections, decides how many to use, writes to disk |
+| `src/meta.rs` | The resume file, and whether a link is still the same file |
+| `src/auth.rs` | Logins and cookies, and which server may get them |
+| `src/hosts.rs` | Remembers the best number of connections for each server |
+| `src/mirrors.rs` | Finds other servers with the same file |
+| `src/media.rs` | Videos, playlists and galleries, with yt-dlp, FFmpeg and gallery-dl |
+| `src/youtube.rs` | Reads the title and qualities of one YouTube video with a single request |
+| `src/toolkit.rs` | Downloads and checks those separate programs |
+| `src/scan.rs` | Finds the files that a web page links to |
+| `src/grab.rs` | Site Grabber: follows a site's links |
+| `src/torrent.rs` | Torrents, with librqbit |
+
+## Tests
+
+| File | What it checks |
+|---|---|
+| `tests/integrity.rs` | Finished files have the right bytes, also when a server misbehaves |
+| `tests/identity.rs` | Resume continues only the same file |
+| `tests/credentials.rs` | Logins reach only their own site |
+| `tests/mislabelled.rs`, `tests/pages.rs` | Files sent as web pages, and links that open a download page |
+| `tests/common/mod.rs` | The small local web server the tests use. `mobile/core` uses it too |
+
+Unit tests are at the end of the source files. One of them needs the internet and runs only on request; the command is above it in `src/youtube.rs`.
+
+The programs for video sites are looked for in `ANYDL_TOOLS`, a `tools` folder next to or above the program, the folder anydl installs them to, and then PATH.
 
 ## Reliability checks
 
-Run these commands from the repository root. The engine integration tests use loopback HTTP and temporary folders.
+Run these commands from the top of the repository. All test commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#tests). The engine tests use local servers and temporary folders.
 
 ~~~powershell
-cargo test --locked --manifest-path engine/Cargo.toml
-cargo test --locked --manifest-path app/src-tauri/Cargo.toml
-node --test tests/handoff.cjs tests/progress.cjs tests/youtube.cjs
+cargo test --release --locked --manifest-path engine/Cargo.toml
 cargo build --locked --release --manifest-path engine/Cargo.toml
 node --test tests/recovery.cjs
 node bench/local.cjs --label mine
@@ -93,4 +117,4 @@ node bench/local.cjs --label mine
 
 `bench/local.cjs` serves deterministic data from a local server (with ranges, without ranges, with 40 ms latency, and throttled to 4 MB/s per connection) at 100 KB to 100 MB, runs anydl and curl in a shuffled order after a discarded warm-up, checks every output's SHA-256 against the source, and writes a JSON report to `bench/results/`. `--baseline <older anydl.exe>` adds the same runs with another build, for before/after comparisons. `--quick` skips 100 MB. No internet traffic.
 
-For repeatable timing, build the release CLI, then run the benchmark script with the desired URLs and round count. For example, use **-Rounds 10 -SkipIdm** to run ten randomized rounds without launching IDM. Each tool downloads the file once per round. The report includes medians for successful trials and compares SHA-256 values against the first successful result. This checks agreement between tools. It does not authenticate the source.
+`bench/bench.ps1` compares anydl with curl, aria2 and IDM on real downloads. Build the release program first. For example, `bench/bench.ps1 -Rounds 10 -SkipIdm` runs ten rounds without IDM, and `-Urls` chooses the files. Each tool downloads the file once per round. The report includes medians for successful trials and compares SHA-256 values against the first successful result. This checks agreement between tools. It does not authenticate the source.
