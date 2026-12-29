@@ -28,21 +28,21 @@ The research behind it is in [mobile-research.md](../docs/development/mobile-res
 
 If the mobile version ever needs its own repository, this folder can be split out with its history.
 
-## Same features as the desktop
+## Compared with the desktop
 
-| Feature | On the phone | Version |
+| Feature | On the phone | State |
 |---|---|---|
-| Download from a link | Paste it, or use Share in any app | 1 |
-| Several connections, safe resume, queue, speed limit | Same engine | 1 |
-| YouTube, TikTok, Instagram, Facebook, X and other video sites | yt-dlp | 1 |
-| Choice of quality, M4A | Same choices | 1 |
-| Torrents and magnet links, with a choice of files | Same engine. Opens from the browser too | 1 |
-| Files from sites that need a login | Sign in once inside anydl's own browser | 2 |
-| MP3 | Needs an MP3 encoder in the app | 2 |
-| Photo posts and galleries | See below | 2 |
-| Playlists and profiles | yt-dlp | 2 |
-| Site Grabber, web page as `.html` | Same engine | 3 |
-| Browser extension | Replaced by Share and the built-in browser | 1 and 2 |
+| Download from a link | Paste it, or use Share in any app | Works |
+| Several connections, safe resume, queue, speed limit | Same engine | Works |
+| YouTube, TikTok, Instagram, Facebook, X and other video sites | yt-dlp | Works, with the limits [below](#social-media) |
+| Choice of quality, M4A | Same choices | Works |
+| Torrents and magnet links, with a choice of files | Same engine. Opens from the browser too | Works |
+| Files from sites that need a login | Sign in once inside anydl's own browser | Works |
+| Browser extension | Replaced by Share and the built-in browser | Works |
+| Photo posts and galleries | Our own lookup | TikTok only |
+| MP3 | Needs an MP3 encoder in the app | Planned |
+| Playlists and profiles | yt-dlp. For now, only the first video is taken | Planned |
+| Site Grabber, web page as `.html` | Same engine | Planned |
 
 ## Social media
 
@@ -58,7 +58,7 @@ If the mobile version ever needs its own repository, this folder can be split ou
 
 Private posts work only for an account that can see them. These sites change often, so yt-dlp [updates itself](#updating-yt-dlp) inside the app.
 
-**Photos:** the desktop app uses gallery-dl, which is GPL-2.0. It must not be packed into an MIT app. The plan is to write our own small photo lookup for TikTok and Instagram first.
+**Photos:** the desktop app uses gallery-dl, which is GPL-2.0. It must not be packed into an MIT app. anydl has its own small photo lookup instead. It covers TikTok, and Instagram is planned next.
 
 ## The app
 
@@ -105,14 +105,14 @@ yt-dlp knows many sites, but not all. When it finds nothing on a page:
 
 - anydl opens the page in a web view out of sight, without sound, and presses play. It notes the addresses of videos the page and its frames load, for at most 25 seconds.
 - [`lookup.py`](android/app/src/main/python/lookup.py) picks the most likely one: a list of all qualities first, then the longest stream, so ads lose. It is asked for with the same Referer and browser name the page used.
-- If nothing plays by itself, "Look at the page" opens it in anydl's browser. Play the video there and tap Download.
+- If nothing plays by itself, "Look at the page" opens it in anydl's browser. Play the video there and tap **Download this page**.
 - The code that watches is [`Played.kt`](android/app/src/main/java/io/github/udlhs/anydl/Played.kt). It sees addresses only, so a video whose address doesn't look like one (`.m3u8`, `.mpd`, `.mp4` and similar) is missed.
 - Subtitles that the player loads separately are not saved.
 
 ### Sign-ins
 
 - The password goes from the web page to the site. anydl doesn't read it.
-- Android's web view keeps the session. anydl saves only the site's address, and gives the engine and yt-dlp the cookies in memory. They go only to the site they came from, and are never written into the download list.
+- Android's web view keeps the session. anydl saves only the site's address, and gives the engine and yt-dlp the cookies in memory. They go only to the site they came from. The download list doesn't keep them, with one exception: yt-dlp may name cookies that a video's server needs, and an unfinished video keeps those in the app's private storage so that it can continue after a restart. They are removed when it finishes.
 - Signing out clears that site's cookies. After the last sign-out, all cookies are cleared.
 - A site can limit an account that is used with download tools.
 - `res/xml/network.xml` allows plain http. Without it, rustls-platform-verifier's own file forbids it for the web view.
