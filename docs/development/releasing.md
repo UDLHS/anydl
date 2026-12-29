@@ -28,6 +28,12 @@ The engine, the app and the extension always have the same version. A test fails
 8. Create the release from `main` with the tag `v0.2.0`. Attach the installer and put its SHA-256 in the notes. Mark it as the latest release, because the download link in the README points there.
 9. Download the installer from the release page and compare its SHA-256 with your build.
 
+## Library updates
+
+Once a month, Dependabot opens a pull request with the small updates of the Rust libraries. Merge it when the checks pass.
+
+It doesn't propose larger jumps, such as reqwest 0.12 to 0.13, because those can need code changes. Look for them before a release (`cargo update --dry-run --verbose` lists them) and change the version in `engine`, `app/src-tauri` and `mobile/core` together. Then run all tests, and write the [license lists](../../CONTRIBUTING.md#new-libraries) again.
+
 ## Android
 
 Follow [Making a release](../../mobile/README.md#making-a-release). Tags look like `mobile-v0.2.0`, and the release must **not** be marked as latest.

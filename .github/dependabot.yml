@@ -1,8 +1,12 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directories: ["/engine", "/app/src-tauri"]
+    directories: ["/engine", "/app/src-tauri", "/mobile/core"]
     schedule: { interval: monthly }
+    # Only updates that Cargo.toml already allows. The engine shares types of
+    # reqwest and indicatif with both apps, so a jump such as 0.12 to 0.13 must
+    # be made in all of them by hand. See docs/development/releasing.md.
+    versioning-strategy: lockfile-only
     groups:
       rust: { patterns: ["*"] }
   - package-ecosystem: github-actions
