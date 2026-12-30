@@ -184,6 +184,43 @@ async fn same_site_signed_refresh_keeps_credentials_and_bytes() {
     assert!(fresh.iter().all(|r| carries_secret(r)));
 }
 
+/// The link itself worked at first, and then moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_moves_in_the_middle_is_followed_only_to_the_same_file() {
+    let (same, other) = ("/blob?id=1&sig=2", "/blob?id=2&sig=2");
+    // With credentials the engine follows redirects itself.
+    for (to, fine, headers) in [(same, true, HeaderMap::new()), (same, true, secret_headers()), (other, false, HeaderMap::new())] {
+        let data = Arc::new(pattern(6, N));
+        // Same size and ETag, other bytes: only the link tells them apart.
+        let (d, other, count) = (data.clone(), pattern(7, N), AtomicUsize::new(0));
+        let server = serve(move |req| {
+            if req.query() == "id=1&sig=1" {
+                // Asking for the first byte still works, as at YouTube.
+                if req.range().is_some_and(|(a, b)| b > a) && count.fetch_add(1, SeqCst) >= 2 {
+                    return Resp::redirect(to);
+                }
+            }
+            ranged(req, if req.query().starts_with("id=2") { &other } else { &d }, ETAG)
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let client = make_client("test", None).unwrap();
+        let o = opts(headers, 1);
+        let info = probe::probe_with(&client, &server.url("/blob?id=1&sig=1"), &o.headers).await.unwrap();
+        let global = Global::new(4, None);
+        let result = download(&client, &info, dir.path(), Some("file.bin"), &o, &global, &ProgressBar::hidden()).await;
+        assert!(server.requests().iter().any(|r| r.query().ends_with("sig=2")), "the link never moved");
+        assert_eq!(result.is_ok(), fine, "{to}: {:?}", result.err());
+        if fine {
+            assert_eq!(sha256(&std::fs::read(dir.path().join("file.bin")).unwrap()), sha256(&data));
+        } else {
+            assert!(!dir.path().join("file.bin").exists());
+            let half = std::fs::read(dir.path().join("file.bin.anydl-part")).unwrap();
+            assert!(half.iter().any(|b| *b != 0), "nothing had arrived; the test proves nothing");
+            assert!(half.iter().zip(data.iter()).all(|(got, want)| *got == 0 || got == want), "bytes of another file were kept");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refresh_to_another_path_is_not_joined() {
     let data = Arc::new(pattern(4, N));

@@ -107,6 +107,7 @@ object Downloads {
         var from = ""
         var thumb = ""
         var length = 0
+        val info = JSONObject()
         val values = mutableListOf<Pair<String, Any?>>("source" to found.source, "wifi" to wifi)
         when (found) {
             is Found.Video -> {
@@ -116,7 +117,8 @@ object Downloads {
                 from = "${found.site}, ${choice.label.lowercase()}"
                 thumb = found.thumb
                 length = found.length
-                values += listOf("kind" to "media", "name" to "${found.name}.${choice.ext}", "size" to choice.size, "parts" to choice.parts)
+                values += listOf("kind" to "media", "name" to "${found.name}.${choice.ext}", "size" to choice.size, "parts" to choice.parts, "again" to found.again)
+                info.put("lines", choice.lines).put("title", found.name)
             }
             is Found.Photos -> {
                 from = "${found.site}, ${count(picked.size, "picture")}"
@@ -135,7 +137,7 @@ object Downloads {
                 values += listOf("kind" to "file", "name" to found.name, "size" to found.size)
             }
         }
-        values += "info" to JSONObject().put("from", from).put("length", length)
+        values += "info" to info.put("from", from).put("length", length)
         change(app) {
             val id = (Engine.ask("add", *values.toTypedArray()) as Number).toLong()
             if (thumb.isNotEmpty()) scope.launch { Pictures.keep(id, thumb) }
@@ -170,7 +172,9 @@ object Downloads {
         val choice = found.choices[usual(found.choices, job.lines)]
         Engine.ask(
             "found", "id" to job.id, "name" to "${job.title}.${choice.ext}", "size" to choice.size, "parts" to choice.parts,
-            "info" to JSONObject().put("from", "${found.site}, ${choice.label.lowercase()}").put("length", found.length),
+            "info" to JSONObject().put("from", "${found.site}, ${choice.label.lowercase()}").put("length", found.length)
+                // For when it has to be looked up again.
+                .put("lines", job.lines).put("title", job.title).put("item", job.item),
         )
     }
 }

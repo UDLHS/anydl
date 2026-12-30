@@ -137,6 +137,8 @@ sealed interface Found {
     data class Video(
         override val name: String, override val source: String, val site: String, val length: Int,
         val thumb: String, val choices: List<Choice>,
+        /** Looking up [source] finds it again. Not so for what only a page's player knew. */
+        val again: Boolean,
     ) : Found
 
     data class Photos(

@@ -2,6 +2,7 @@ use crate::pieces::{self, Pieces};
 use anydl::{
     auth::Credentials,
     engine::{self, Global, Live, Options, RateLimiter},
+    meta,
     probe, resolve, safety,
     torrent::{self, Torrents},
 };
@@ -26,6 +27,8 @@ const BROWSER: &str =
 const AT_ONCE: usize = 3;
 /// Fewer than on a PC: phones have less memory and slower storage.
 const CONNECTIONS: usize = 16;
+/// How often links are looked up again before the user has to ask for it.
+const RENEW: u8 = 3;
 /// Pieces of the progress strip of a file. Torrents bring their own.
 const STRIP: u64 = 8;
 
@@ -42,8 +45,9 @@ enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum State {
-    /// A video of a playlist. The app looks up its addresses when its turn
-    /// comes, because they expire, then answers `found`.
+    /// A video of a playlist, or one whose links stopped working. The app
+    /// looks up its links when its turn comes, because they expire, then
+    /// answers `found`.
     Finding,
     /// Waiting for a turn, or running.
     Active,
@@ -99,6 +103,15 @@ struct Job {
     /// The torrent's picked files. None: all of them.
     #[serde(default)]
     only: Option<Vec<usize>>,
+    /// The app can look up `source` again when a link stops working.
+    #[serde(default)]
+    again: bool,
+    /// The links stopped working: look them up before going on.
+    #[serde(default)]
+    stale: bool,
+    /// How often that happened by itself.
+    #[serde(default)]
+    renewed: u8,
     /// What the app wants to remember, such as the site. Not used here.
     #[serde(default)]
     info: Value,
@@ -113,7 +126,27 @@ struct Job {
 impl Job {
     /// What a job that may go on does next.
     fn next(&self) -> State {
-        if self.kind == Kind::Media && self.parts.is_empty() { State::Finding } else { State::Active }
+        if self.kind == Kind::Media && (self.parts.is_empty() || self.stale) { State::Finding } else { State::Active }
+    }
+
+    /// Goes on with new links. What is finished stays.
+    fn renew(&mut self, parts: Vec<Part>) {
+        self.stale = false;
+        let fits = parts.len() == self.parts.len()
+            && parts.iter().zip(&self.parts).all(|(a, b)| a.ext == b.ext && a.pieces.is_some() == b.pieces.is_some());
+        let old = std::mem::replace(&mut self.parts, parts);
+        let whole = !self.joined();
+        for (new, old) in self.parts.iter_mut().zip(old).filter(|_| fits) {
+            if old.path.is_some() {
+                *new = old;
+            } else if whole && !url::Url::parse(&new.url).is_ok_and(|u| meta::same_video(&old.url, &u)) {
+                // The engine can't be sure that it is the same file, and would
+                // leave the half one in the user's folder.
+                if let Some(path) = self.path.take() {
+                    forget_half(&path);
+                }
+            }
+        }
     }
 
     /// The app has to turn the parts into one file.
@@ -302,10 +335,14 @@ impl Core {
                 let (parts, name) = media(Kind::Media, m)?;
                 self.inner.change(id()?, |j| {
                     // Only once, and it may have been paused meanwhile.
-                    if j.kind == Kind::Media && j.parts.is_empty() && j.state != State::Done {
-                        j.parts = parts;
-                        j.name = file_name(&name);
-                        j.size = m["size"].as_u64().unwrap_or(0);
+                    if j.kind == Kind::Media && (j.parts.is_empty() || j.stale) && j.state != State::Done {
+                        if j.stale {
+                            j.renew(parts);
+                        } else {
+                            j.parts = parts;
+                            j.name = file_name(&name);
+                            j.size = m["size"].as_u64().unwrap_or(0);
+                        }
                         j.info = m["info"].clone();
                         if j.state == State::Finding {
                             j.state = State::Active;
@@ -372,6 +409,9 @@ impl Core {
                 parts,
                 wifi: m["wifi"].as_bool(),
                 only,
+                again: kind == Kind::Media && (m["later"] == true || m["again"] == true),
+                stale: false,
+                renewed: 0,
                 info: m["info"].clone(),
                 finished: 0,
                 strip: vec![],
@@ -392,6 +432,8 @@ impl Core {
             }
             if matches!(j.state, State::Paused | State::Failed) {
                 merge = j.joined() && j.parts.iter().all(|p| p.path.is_some());
+                j.stale |= !merge && j.again && j.state == State::Failed;
+                j.renewed = 0;
                 j.state = if merge { State::Merging } else { j.next() };
                 j.error = None;
             }
@@ -589,11 +631,7 @@ impl Inner {
             return;
         }
         if let Some(path) = &job.path {
-            for suffix in [".anydl-part", ".anydl"] {
-                let mut p = path.clone().into_os_string();
-                p.push(suffix);
-                let _ = std::fs::remove_file(p);
-            }
+            forget_half(path);
         }
     }
 
@@ -646,6 +684,14 @@ impl Inner {
                         }
                         if engine::is_paused(&e) {
                             again = j.state == State::Active;
+                        } else if j.again && j.renewed < RENEW {
+                            // Links expire, and many belong to one network: the
+                            // phone may have gone from mobile data to Wi-Fi.
+                            j.renewed += 1;
+                            j.stale = true;
+                            if j.state == State::Active {
+                                j.state = State::Finding;
+                            }
                         } else {
                             j.state = State::Failed;
                             j.error = Some(format!("{e:#}"));
@@ -922,6 +968,15 @@ impl Inner {
             "kind": "torrent", "source": saved, "name": info.name, "size": info.total,
             "files": info.files.iter().map(|f| json!({ "index": f.index, "name": f.path, "size": f.size })).collect::<Vec<_>>(),
         }))
+    }
+}
+
+/// Deletes what the engine has of an unfinished file.
+fn forget_half(path: &Path) {
+    for suffix in [".anydl-part", ".anydl"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(p);
     }
 }
 

@@ -239,6 +239,7 @@ def try_out():
 
 
 SIGN_IN = "The site only shows this to people who are signed in."
+BUSY = "YouTube is refusing this network for now, because of too many requests. Try again later, or switch between Wi-Fi and mobile data."
 UNKNOWN = "The site didn't give the video. Try again in a moment."
 NOTHING = "There is no video or file at this link."
 NO_VIDEO = "There is no video in this post."
@@ -258,6 +259,8 @@ def _plain(text):
         return "This video is copy-protected, and anydl doesn't break that."
     if has("getaddrinfo", "timed out", "connection", "unreachable", "network", "resolve host"):
         return "Couldn't reach the site. Check your internet and try again."
+    if has("not a bot"):
+        return BUSY
     if has("private", "log in", "login", "logged-in", "logged in", "sign in", "cookies", "permission", "authentication"):
         return SIGN_IN
     if has("unsupported url"):

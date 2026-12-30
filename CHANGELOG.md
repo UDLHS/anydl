@@ -15,6 +15,7 @@ Security fixes. Please update. (0.1.10 was withdrawn before anyone downloaded it
 - A page whose address ends in just a word such as `/zip` or `/bat` is read as a page again, so the video on it is found.
 - **YouTube Mixes open, and within seconds.** Downloading a Mix ended with "This playlist type is unviewable". anydl now lists its first 25 videos. For My Mix, which YouTube shows only to you, it uses the public Mix of the same song.
 - **Android: playlists, channels and Mixes.** Tick the videos you want and pick one quality for all. Only the first video was taken before.
+- **YouTube downloads go on when YouTube moves the video to another server.** They stopped with "the link now redirects elsewhere". On Android they also go on after switching between mobile data and Wi-Fi, or when a link has expired.
 - The three choices in the welcome window are now ticked for new users: watching the clipboard, starting with Windows and opening a router port for torrents. Nothing is on until you save, and your own choices don't change when you update.
 
 ## 0.1.9 (2026-12-28)

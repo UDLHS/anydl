@@ -59,13 +59,13 @@ object Engine {
 
     /** [item]: one of the videos on that page. Takes seconds. */
     fun page(link: String, item: Int? = null): Found =
-        read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed, item).toString())
+        read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed, item).toString(), again = true)
 
     /** The best of what [link] played in a web view called [title]. Takes seconds. */
     fun played(link: String, played: Played, title: String, agent: String): Found =
         read(link, Updates.python.callAttr("look_up_played", played.json(), link, title, agent, played.cookies()).toString())
 
-    private fun read(link: String, answer: String): Found {
+    private fun read(link: String, answer: String, again: Boolean = false): Found {
         val found = JSONObject(answer)
         if (found.has("error")) {
             val hidden = found.optBoolean("sign_in")
@@ -98,6 +98,7 @@ object Engine {
                         Found.Choice(it.getString("label"), it.getInt("lines"), it.getString("ext"), it.getLong("size"), it.getJSONArray("parts"))
                     }
                 },
+                again,
             )
         }
     }

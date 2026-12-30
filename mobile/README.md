@@ -84,7 +84,6 @@ What it can't do yet:
 
 - Live streams, before they have ended.
 - More than 1080p on YouTube, and MP3.
-- Continuing a video after its link has expired. Share it again.
 - More than the first 200 videos of a playlist, and photos outside TikTok.
 - YouTube videos that need a sign-in: Google doesn't allow signing in inside other apps. "Continue with Google" on other sites fails for the same reason.
 - Save to another folder.
@@ -96,6 +95,14 @@ A link to a playlist, channel or profile opens a list with one quality for all. 
 - Each video becomes its own download, first in the state `finding` ([`jobs.rs`](core/src/jobs.rs)).
 - The addresses a site hands out expire after some hours. So [`DownloadService.kt`](android/app/src/main/java/io/github/udlhs/anydl/DownloadService.kt) looks up each video only shortly before its turn, and tries three times before it gives up.
 - A video that doesn't have the picked quality comes in the best one below it.
+
+### Links that stop working
+
+Video links expire, and YouTube's belong to one network, so going from mobile data to Wi-Fi ends them.
+
+- YouTube can send single parts of a video to another of its servers. The engine follows only for the same version of the same format (`same_video` in [`meta.rs`](../engine/src/meta.rs)), and keeps what it has.
+- Otherwise the job goes back to `finding` and the video is looked up again, three times at most. Parts that are finished stay.
+- This can't help a video that only a page's own player could find. Share that page again.
 
 ### Videos in small pieces
 
