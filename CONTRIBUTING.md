@@ -64,7 +64,7 @@ Run the ones for the part you changed, from the top of the repository. If you ch
 |---|---|---|
 | Engine | `cargo test --release --locked --manifest-path engine/Cargo.toml` | Yes |
 | Windows app | `cargo test --locked --manifest-path app/src-tauri/Cargo.toml` | Yes |
-| Extension and window | `node --test tests/handoff.cjs tests/players.cjs tests/progress.cjs tests/youtube.cjs` | Yes |
+| Extension and window | `node --test tests/content.cjs tests/handoff.cjs tests/players.cjs tests/progress.cjs tests/youtube.cjs` | Yes |
 | Crash recovery | `cargo build --release --locked --manifest-path engine/Cargo.toml`, then `node --test tests/recovery.cjs` | Yes |
 | Android download list | `cargo test --locked --manifest-path mobile/core/Cargo.toml` | Yes |
 | Android video lookup and yt-dlp updates | `python -m unittest discover mobile/android/tests` ([needs two packages](mobile/README.md#tests)) | No |
