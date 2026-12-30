@@ -12,6 +12,7 @@ Security fixes. Please update when this is released.
 - Web pages and `.torrent` files that never end are cut off instead of filling the memory.
 - Web pages can't open anydl by faking clicks on magnet links.
 - Tools are no longer looked for in folders above the one anydl is installed in, such as `C:\tools`.
+- A page whose address ends in just a word such as `/zip` or `/bat` is read as a page again, so the video on it is found.
 
 ## 0.1.9 (2026-12-28)
 

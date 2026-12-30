@@ -335,7 +335,7 @@ impl Core {
         for part in &mut parts {
             part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
         }
-        if kind == Kind::Media && safety::media_ext(name.rsplit('.').next().unwrap_or(""), "").is_empty() {
+        if kind == Kind::Media && safety::media_ext(name.rsplit_once('.').map_or("", |(_, e)| e), "").is_empty() {
             name.push_str(".mp4");
         }
         let source = m["source"].as_str().filter(|s| !s.is_empty()).context("no link")?.to_string();
