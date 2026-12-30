@@ -39,9 +39,9 @@ If the mobile version ever needs its own repository, this folder can be split ou
 | Torrents and magnet links, with a choice of files | Same engine. Opens from the browser too | Works |
 | Files from sites that need a login | Sign in once inside anydl's own browser | Works |
 | Browser extension | Replaced by Share and the built-in browser | Works |
+| Playlists, channels and profiles | yt-dlp. Tick the videos you want, up to 200 | Works |
 | Photo posts and galleries | Our own lookup | TikTok only |
 | MP3 | Needs an MP3 encoder in the app | Planned |
-| Playlists and profiles | yt-dlp. For now, only the first video is taken | Planned |
 | Site Grabber, web page as `.html` | Same engine | Planned |
 
 ## Social media
@@ -71,7 +71,7 @@ Private posts work only for an account that can see them. These sites change oft
 What it does:
 
 - **Share** from another app opens a small sheet over it. Magnet links and `.torrent` files open it too. A copied link is offered when anydl opens.
-- Choice of video quality or sound only (M4A), pictures of a TikTok post, or files of a torrent. The last quality is remembered.
+- Choice of video quality or sound only (M4A), videos of a playlist, pictures of a TikTok post, or files of a torrent. The last quality is remembered.
 - Pause, resume, open and share. Downloads continue with the screen off and after a restart.
 - **Remove** asks: from anydl only (the file stays), or the file too. Both have Undo.
 - **Sign-ins** for Facebook, Instagram, X, TikTok and any other site, in a browser inside anydl. See [Sign-ins](#sign-ins).
@@ -85,9 +85,17 @@ What it can't do yet:
 - Live streams, before they have ended.
 - More than 1080p on YouTube, and MP3.
 - Continuing a video after its link has expired. Share it again.
-- Playlists, and photos outside TikTok.
+- More than the first 200 videos of a playlist, and photos outside TikTok.
 - YouTube videos that need a sign-in: Google doesn't allow signing in inside other apps. "Continue with Google" on other sites fails for the same reason.
 - Save to another folder.
+
+### Playlists
+
+A link to a playlist, channel or profile opens a list with one quality for all. A YouTube Mix never ends, so it gives 25 videos.
+
+- Each video becomes its own download, first in the state `finding` ([`jobs.rs`](core/src/jobs.rs)).
+- The addresses a site hands out expire after some hours. So [`DownloadService.kt`](android/app/src/main/java/io/github/udlhs/anydl/DownloadService.kt) looks up each video only shortly before its turn, and tries three times before it gives up.
+- A video that doesn't have the picked quality comes in the best one below it.
 
 ### Videos in small pieces
 

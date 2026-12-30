@@ -42,6 +42,9 @@ enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum State {
+    /// A video of a playlist. The app looks up its addresses when its turn
+    /// comes, because they expire, then answers `found`.
+    Finding,
     /// Waiting for a turn, or running.
     Active,
     /// Starts by itself on Wi-Fi.
@@ -108,6 +111,11 @@ struct Job {
 }
 
 impl Job {
+    /// What a job that may go on does next.
+    fn next(&self) -> State {
+        if self.kind == Kind::Media && self.parts.is_empty() { State::Finding } else { State::Active }
+    }
+
     /// The app has to turn the parts into one file.
     fn joined(&self) -> bool {
         self.kind == Kind::Media && (self.parts.len() == 2 || self.parts.iter().any(|p| p.pieces.is_some()))
@@ -289,6 +297,23 @@ impl Core {
                 }
                 Ok(Value::Null)
             }
+            // What a `Finding` job is.
+            "found" => {
+                let (parts, name) = media(Kind::Media, m)?;
+                self.inner.change(id()?, |j| {
+                    // Only once, and it may have been paused meanwhile.
+                    if j.kind == Kind::Media && j.parts.is_empty() && j.state != State::Done {
+                        j.parts = parts;
+                        j.name = file_name(&name);
+                        j.size = m["size"].as_u64().unwrap_or(0);
+                        j.info = m["info"].clone();
+                        if j.state == State::Finding {
+                            j.state = State::Active;
+                        }
+                    }
+                })?;
+                self.settle().map(|_| Value::Null)
+            }
             // All sign-ins at once, as a cookies.txt.
             "cookies" => {
                 *self.inner.sites.lock().unwrap() = Credentials::from_netscape(m["text"].as_str().unwrap_or_default());
@@ -323,21 +348,7 @@ impl Core {
 
     fn add(&self, m: &Value) -> Result<Value> {
         let kind: Kind = serde_json::from_value(m["kind"].clone()).context("unknown kind of download")?;
-        let mut parts: Vec<Part> = match kind {
-            Kind::Media | Kind::Photos => serde_json::from_value(m["parts"].clone())?,
-            _ => vec![],
-        };
-        if parts.is_empty() && kind == Kind::Photos || kind == Kind::Media && !matches!(parts.len(), 1 | 2) {
-            bail!("nothing to download was found");
-        }
-        // The site chooses these names, and "funny.apk" would open as an app.
-        let mut name = m["name"].as_str().unwrap_or("download").to_string();
-        for part in &mut parts {
-            part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
-        }
-        if kind == Kind::Media && safety::media_ext(name.rsplit_once('.').map_or("", |(_, e)| e), "").is_empty() {
-            name.push_str(".mp4");
-        }
+        let (parts, name) = media(kind, m)?;
         let source = m["source"].as_str().filter(|s| !s.is_empty()).context("no link")?.to_string();
         let only: Option<Vec<usize>> = serde_json::from_value(m["only"].clone()).context("bad file list")?;
         if only.as_ref().is_some_and(|o| o.is_empty()) {
@@ -351,6 +362,7 @@ impl Core {
                 kind,
                 name: file_name(&name),
                 source,
+                // `settle` decides.
                 state: State::Active,
                 size: m["size"].as_u64().unwrap_or(0),
                 done: 0,
@@ -380,7 +392,7 @@ impl Core {
             }
             if matches!(j.state, State::Paused | State::Failed) {
                 merge = j.joined() && j.parts.iter().all(|p| p.path.is_some());
-                j.state = if merge { State::Merging } else { State::Active };
+                j.state = if merge { State::Merging } else { j.next() };
                 j.error = None;
             }
         })?;
@@ -401,11 +413,15 @@ impl Core {
         {
             let mut jobs = self.inner.jobs.lock().unwrap();
             let mut changed = false;
-            for j in jobs.iter_mut().filter(|j| matches!(j.state, State::Active | State::Waiting)) {
-                let state = if network.holds(j) { State::Waiting } else { State::Active };
+            for j in jobs.iter_mut().filter(|j| matches!(j.state, State::Finding | State::Active | State::Waiting)) {
+                let state = if network.holds(j) { State::Waiting } else { j.next() };
                 changed |= state != j.state;
                 j.state = state;
-                if state == State::Active { start.push(j.id) } else { hold.push(j.id) }
+                match state {
+                    State::Active => start.push(j.id),
+                    State::Waiting => hold.push(j.id),
+                    _ => {}
+                }
             }
             if changed {
                 self.inner.save(&jobs)?;
@@ -481,6 +497,7 @@ impl Inner {
                     "stage": live.map(|l| l.stage.lock().unwrap().clone()).unwrap_or_default(),
                     // What the app needs to join a video.
                     "parts": if j.state == State::Merging { j.parts.iter().map(|p| json!(p.path)).collect() } else { vec![] },
+                    "source": if j.state == State::Finding { &j.source } else { "" },
                     "out": self.out,
                 })
             })
@@ -489,7 +506,7 @@ impl Inner {
 
     fn pause(&self, id: u64) -> Result<()> {
         self.change(id, |j| {
-            if matches!(j.state, State::Active | State::Waiting) {
+            if matches!(j.state, State::Finding | State::Active | State::Waiting) {
                 j.state = State::Paused;
             }
         })?;
@@ -906,6 +923,28 @@ impl Inner {
             "files": info.files.iter().map(|f| json!({ "index": f.index, "name": f.path, "size": f.size })).collect::<Vec<_>>(),
         }))
     }
+}
+
+/// The parts and name of what a site offers. The site chooses the names, and
+/// "funny.apk" would open as an app.
+fn media(kind: Kind, m: &Value) -> Result<(Vec<Part>, String)> {
+    let mut parts: Vec<Part> = match kind {
+        // Of a playlist: they are found later.
+        Kind::Media if m["later"] == true => vec![],
+        Kind::Media | Kind::Photos => serde_json::from_value(m["parts"].clone())?,
+        _ => vec![],
+    };
+    if parts.is_empty() && kind == Kind::Photos || kind == Kind::Media && m["later"] != true && !matches!(parts.len(), 1 | 2) {
+        bail!("nothing to download was found");
+    }
+    let mut name = m["name"].as_str().unwrap_or("download").to_string();
+    for part in &mut parts {
+        part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
+    }
+    if kind == Kind::Media && safety::media_ext(name.rsplit_once('.').map_or("", |(_, e)| e), "").is_empty() {
+        name.push_str(".mp4");
+    }
+    Ok((parts, name))
 }
 
 fn now() -> u64 {

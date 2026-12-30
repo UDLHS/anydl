@@ -59,15 +59,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 
-private val QUALITIES = listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p", -1 to "Sound only")
+val QUALITIES = listOf(1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p", -1 to "Sound only")
 private val SPEEDS = listOf(0 to "No limit", 5000 to "5 MB/s", 2000 to "2 MB/s", 1000 to "1 MB/s", 500 to "500 kB/s")
 private val LOOKS = listOf(UiModeManager.MODE_NIGHT_AUTO to "Same as the phone", UiModeManager.MODE_NIGHT_NO to "Light", UiModeManager.MODE_NIGHT_YES to "Dark")
 private val PLAYERS = listOf(1 to "Inside anydl", 0 to "The phone's player")
 
-private fun List<Pair<Int, String>>.name(value: Int) = firstOrNull { it.first == value }?.second ?: "${value}p"
+fun List<Pair<Int, String>>.name(value: Int) = firstOrNull { it.first == value }?.second ?: "${value}p"
 
 /** With the last choice, which may be a size that few videos have. */
-private fun qualities() = (QUALITIES + (Settings.quality to QUALITIES.name(Settings.quality))).distinctBy { it.first }.sortedByDescending { it.first }
+fun qualities() = (QUALITIES + (Settings.quality to QUALITIES.name(Settings.quality))).distinctBy { it.first }.sortedByDescending { it.first }
 
 @Composable
 fun SettingsScreen(back: () -> Unit) {

@@ -45,26 +45,46 @@ class _Log:
     warning = error = debug
 
 
-def _playable(url):
-    """A YouTube Mix has no playlist page: use the video it is made from."""
-    mix = re.match(r"https?://(?:www\.|m\.|music\.)?youtube\.com/playlist\?(?:[^#]*&)?list=RD(?:MM|AMVM)?([\w-]{11})(?:[&#]|$)", url)
-    return f"https://www.youtube.com/watch?v={mix[1]}" if mix else url
+# The most videos of one list. A Mix never ends: YouTube shows 25 of it.
+MOST, MIX = 200, 25
 
 
-def look_up(url, cookies=""):
+def _mix(url):
+    """The link that opens a YouTube Mix, for any link to one, else None.
+
+    Mixes have no playlist page, and "My Mix" (RDMM) opens only for its owner:
+    the public Mix of the same video is used. The same as mix() in the engine.
+    """
+    parts = urllib.parse.urlparse(url)
+    host = (parts.hostname or "").removeprefix("www.")
+    if host not in ("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"):
+        return None
+    query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query).items()}
+    known = re.fullmatch(r"RD(?!CLAK)(?:(?:MM|AMVM)?([\w-]{11})|.*)", query.get("list", ""))
+    if not known:
+        return None
+    for video in (known[1], query.get("v"), parts.path[1:]):
+        if re.fullmatch(r"[\w-]{11}", video or ""):
+            return f"https://www.youtube.com/watch?v={video}&list=RD{video}"
+    return None
+
+
+def look_up(url, cookies="", item=None):
     """JSON for the app: what was found and in which qualities, or an error.
+    For a playlist or profile: its videos, each to be looked up in its turn.
 
     `cookies`: the user's sign-ins as a cookies.txt. yt-dlp sends each one only
-    to the site it belongs to.
+    to the site it belongs to. `item`: this one of the videos of the page.
     """
     try:
-        with yt_dlp.YoutubeDL(_settings(cookies), auto_init=False) as ydl:
-            # Ours first: the list ends with one that accepts every address.
-            ydl.add_info_extractor(TikTokPhotoIE())
-            ydl.add_default_info_extractors()
-            info = ydl.extract_info(_playable(url), download=False)
-        entries = [e for e in info.get("entries") or [] if e]
-        return json.dumps(_describe(entries[0] if entries else info, url))
+        try:
+            info, entries = _open(url, cookies, item)
+        except Exception:
+            # Watched from a list that isn't public: the video itself may be.
+            if not re.search(r"youtu.*[?&]list=", url):
+                raise
+            info, entries = _open(url, cookies, item, alone=True)
+        return json.dumps(_list(info, entries, url) if entries else _describe(info, url))
     except Exception as error:
         plain = _plain(str(error))
         return json.dumps({
@@ -74,6 +94,64 @@ def look_up(url, cookies=""):
             # Opening the page may show what it plays.
             "play": plain == NOTHING or plain in (UNKNOWN, NO_VIDEO) and "[generic]" in str(error),
         })
+
+
+def _open(url, cookies, item, alone=False):
+    """What yt-dlp says about a page, and its videos if there are several."""
+    mix = None if alone else _mix(url)
+    settings = {**_settings(cookies), "noplaylist": alone, "extract_flat": "in_playlist",
+                "playlist_items": f"1:{MIX if mix else MOST}"}
+    with yt_dlp.YoutubeDL(settings, auto_init=False) as ydl:
+        # Ours first: the list ends with one that accepts every address.
+        ydl.add_info_extractor(TikTokPhotoIE())
+        ydl.add_default_info_extractors()
+        info = ydl.extract_info(mix or url, download=False)
+        for _ in range(3):
+            if "entries" not in info:
+                return info, []
+            entries = _entries(info)[:MOST]
+            if item is not None:
+                entries, item = entries[item:item + 1], None
+            if not entries:
+                raise ValueError("no video in this list")
+            if len(entries) > 1:
+                return info, entries
+            info = entries[0]
+            if info.get("_type") in ("url", "url_transparent"):
+                info = ydl.extract_info(info["url"], download=False, ie_key=info.get("ie_key"))
+    raise ValueError("no video in this list")
+
+
+def _entries(info):
+    """A channel is a list of lists: videos, shorts and so on."""
+    found, seen = [], set()
+    for entry in info.get("entries") or []:
+        if not entry or entry.get("live_status") in ("is_live", "is_upcoming"):
+            continue
+        for e in _entries(entry) if "entries" in entry else [entry]:
+            # Videos that share one page have formats of their own.
+            key = e.get("url") if "formats" not in e else id(e)
+            if key not in seen:
+                seen.add(key)
+                found.append(e)
+    return found
+
+
+def _list(info, entries, url):
+    page = info.get("webpage_url") or url
+    items = []
+    for i, e in enumerate(entries):
+        alone = "formats" not in e and str(e.get("url")).startswith("http")
+        items.append({
+            "name": " ".join((e.get("title") or "").split())[:100].strip(),
+            "source": e["url"] if alone else page,
+            "item": None if alone else i,
+            "length": int(e.get("duration") or 0),
+            "thumb": _thumb(e),
+        })
+    title = " ".join((info.get("title") or "").split()) or "Playlist"
+    return {"kind": "list", "source": page, "name": title[:100].strip(), "site": _site(info),
+            "thumb": _thumb(info) or items[0]["thumb"], "items": items, "more": len(items) == MOST}
 
 
 def look_up_played(seen, page, title, agent, cookies=""):
@@ -119,7 +197,6 @@ def _settings(cookies):
         "noplaylist": True,
         "socket_timeout": 20,
         "cachedir": False,
-        # The first video of a profile or playlist, until lists are supported.
         "playlist_items": "1",
     }
     if cookies:
@@ -217,13 +294,13 @@ def _site(info):
     if name == "Generic":
         host = urllib.parse.urlparse(info.get("webpage_url") or "").hostname or ""
         return host.removeprefix("www.")
-    return {"Youtube": "YouTube", "Twitter": "X"}.get(name) or info.get("extractor", name).split(":")[0].replace("tiktok", "TikTok")
+    return {"Youtube": "YouTube", "Twitter": "X"}.get(name) or info.get("extractor", name).split(":")[0].replace("tiktok", "TikTok").replace("youtube", "YouTube")
 
 
 def _thumb(info):
     """Big enough for the app, small enough for mobile data."""
     known = [t for t in info.get("thumbnails") or [] if t.get("url") and 300 <= (t.get("width") or 0) <= 800]
-    return min(known, key=lambda t: t["width"])["url"] if known else info.get("thumbnail")
+    return min(known, key=lambda t: t["width"])["url"] if known else info.get("thumbnail") or ""
 
 
 def _pieces(f):

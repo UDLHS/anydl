@@ -50,9 +50,19 @@ data class Job(
     val length: Int,
     val parts: List<String>,
     val out: String,
+    /** The page of a video of a playlist that must still be looked up. */
+    val source: String,
+    /** Which one of the videos on that page, or null. */
+    val item: Int?,
+    /** The quality picked for it, in lines. */
+    val lines: Int,
+    val title: String,
 ) {
     val type = Type.of(kind, name)
-    val running get() = state == "active" || state == "merging"
+    /** Not looked up yet, see `Finding` in the engine. */
+    val queued get() = state == "finding"
+    val running get() = state == "active" || state == "merging" || queued
+    val pausable get() = state == "active" || queued
     /** The background service must stay for these. */
     val busy get() = running || state == "waiting"
     val percent get() = if (kind == "photos") {
@@ -87,6 +97,10 @@ data class Job(
                 length = info.optInt("length"),
                 parts = j.getJSONArray("parts").map { getString(it) },
                 out = text("out"),
+                source = text("source"),
+                item = if (info.has("item")) info.getInt("item") else null,
+                lines = info.optInt("lines"),
+                title = info.optString("title"),
             )
         }
     }
@@ -128,6 +142,16 @@ sealed interface Found {
     data class Photos(
         override val name: String, override val source: String, val site: String, val thumb: String, val parts: JSONArray,
     ) : Found
+
+    /** A playlist or profile. Its videos are looked up when their turn comes. */
+    data class Many(
+        override val name: String, override val source: String, val site: String, val thumb: String,
+        val items: List<Item>,
+        /** The site has more than these. */
+        val more: Boolean,
+    ) : Found {
+        data class Item(val name: String, val source: String, val item: Int?, val length: Int, val thumb: String)
+    }
 
     data class Torrent(override val name: String, override val source: String, val files: List<Item>) : Found {
         data class Item(val index: Int, val name: String, val size: Long)

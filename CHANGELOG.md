@@ -14,6 +14,7 @@ Security fixes. Please update. (0.1.10 was withdrawn before anyone downloaded it
 - Tools are no longer looked for in folders above the one anydl is installed in, such as `C:\tools`.
 - A page whose address ends in just a word such as `/zip` or `/bat` is read as a page again, so the video on it is found.
 - **YouTube Mixes open, and within seconds.** Downloading a Mix ended with "This playlist type is unviewable". anydl now lists its first 25 videos. For My Mix, which YouTube shows only to you, it uses the public Mix of the same song.
+- **Android: playlists, channels and Mixes.** Tick the videos you want and pick one quality for all. Only the first video was taken before.
 - The three choices in the welcome window are now ticked for new users: watching the clipboard, starting with Windows and opening a router port for torrents. Nothing is on until you save, and your own choices don't change when you update.
 
 ## 0.1.9 (2026-12-28)

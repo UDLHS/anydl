@@ -57,9 +57,9 @@ object Engine {
 
     private val LINK = Regex("https?://\\S+")
 
-    private fun page(link: String): Found {
-        return read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed).toString())
-    }
+    /** [item]: one of the videos on that page. Takes seconds. */
+    fun page(link: String, item: Int? = null): Found =
+        read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed, item).toString())
 
     /** The best of what [link] played in a web view called [title]. Takes seconds. */
     fun played(link: String, played: Played, title: String, agent: String): Found =
@@ -77,10 +77,21 @@ object Engine {
         }
         Updates.daily()
         val thumb = if (found.isNull("thumb")) "" else found.getString("thumb")
-        return if (found.getString("kind") == "photos") {
-            Found.Photos(found.getString("name"), found.getString("source"), found.getString("site"), thumb, found.getJSONArray("parts"))
-        } else {
-            Found.Video(
+        return when (found.getString("kind")) {
+            "photos" -> Found.Photos(found.getString("name"), found.getString("source"), found.getString("site"), thumb, found.getJSONArray("parts"))
+            "list" -> Found.Many(
+                found.getString("name"), found.getString("source"), found.getString("site"), thumb,
+                found.getJSONArray("items").map { i ->
+                    getJSONObject(i).let {
+                        Found.Many.Item(
+                            it.getString("name").ifEmpty { "Video ${i + 1}" }, it.getString("source"),
+                            if (it.isNull("item")) null else it.getInt("item"), it.getInt("length"), it.getString("thumb"),
+                        )
+                    }
+                },
+                found.getBoolean("more"),
+            )
+            else -> Found.Video(
                 found.getString("name"), found.getString("source"), found.getString("site"), found.getInt("length"), thumb,
                 found.getJSONArray("options").map { i ->
                     getJSONObject(i).let {
