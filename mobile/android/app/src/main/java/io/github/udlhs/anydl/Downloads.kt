@@ -161,6 +161,9 @@ object Downloads {
         }
     }
 
+    /** The video of a playlist that is being looked up now. */
+    var finding by mutableStateOf<Long?>(null)
+
     /** Looks up a video of a playlist, so that the engine can start it. Takes seconds. */
     fun find(job: Job) {
         val found = Engine.page(job.source, job.item) as? Found.Video ?: throw IllegalStateException("There is no video in this post.")

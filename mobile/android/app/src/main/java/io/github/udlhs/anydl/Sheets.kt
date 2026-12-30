@@ -230,7 +230,7 @@ private fun ColumnScope.Choose(found: Found, start: (Set<Int>, Boolean?) -> Unit
     val what = when (found) {
         is Found.Video -> if (found.choices[picked.single()].lines < 0) "Download sound" else "Download video"
         is Found.Photos -> "Save ${count(picked.size, "picture")}"
-        is Found.Many -> "Download ${count(picked.size, if (Settings.quality < 0) "sound" else "video")}"
+        is Found.Many -> "Download ${count(picked.size, if (Settings.quality < 0) "audio file" else "video")}"
         is Found.Torrent -> "Download ${count(picked.size, "file")}"
         is Found.Plain -> "Download"
     }
@@ -495,7 +495,8 @@ private fun headline(job: Job): AnnotatedString = when (job.state) {
         }
     }
     "merging" -> AnnotatedString("Finishing")
-    "waiting", "finding" -> AnnotatedString("Waiting")
+    "finding" -> AnnotatedString(if (job.id == Downloads.finding) "Finding it" else "Waiting")
+    "waiting" -> AnnotatedString("Waiting")
     "paused" -> AnnotatedString("Paused")
     else -> AnnotatedString("Stopped")
 }

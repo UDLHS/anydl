@@ -134,7 +134,7 @@ fun Numbers(job: Job) {
             "waiting" -> Text("Waiting for Wi-Fi", color = c.warn, style = Look.small)
             "paused" -> Text("Paused", color = c.warn, style = Look.small)
             "merging" -> Note("Joining picture and sound")
-            "finding" -> Note("Waiting for its turn")
+            "finding" -> Note(if (job.id == Downloads.finding) "Finding it" else "Waiting for its turn")
             else -> Note(
                 if (job.speed <= 0) job.stage.ifEmpty { "Starting" }
                 else listOfNotNull("${bytes(job.speed)}/s", left(job)).joinToString(", "),

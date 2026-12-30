@@ -97,7 +97,13 @@ class DownloadService : Service() {
             if (busy.isNotEmpty()) notes.notify(NOTE, progress(busy))
             // One stays ready, so the next starts at once. More would expire.
             if (finder?.isAlive != true && busy.count { it.state == "active" } <= Settings.atOnce) {
-                busy.filter { it.queued }.minByOrNull { it.id }?.let { next -> finder = thread(name = "finder") { find(next) } }
+                busy.filter { it.queued }.minByOrNull { it.id }?.let { next ->
+                    finder = thread(name = "finder") {
+                        Downloads.finding = next.id
+                        find(next)
+                        Downloads.finding = null
+                    }
+                }
             }
             busy.firstOrNull { it.state == "merging" }?.let(::join)
             Thread.sleep(1000)
