@@ -2,7 +2,7 @@ use crate::pieces::{self, Pieces};
 use anydl::{
     auth::Credentials,
     engine::{self, Global, Live, Options, RateLimiter},
-    probe, resolve,
+    probe, resolve, safety,
     torrent::{self, Torrents},
 };
 use anyhow::{anyhow, bail, Context, Result};
@@ -323,12 +323,20 @@ impl Core {
 
     fn add(&self, m: &Value) -> Result<Value> {
         let kind: Kind = serde_json::from_value(m["kind"].clone()).context("unknown kind of download")?;
-        let parts: Vec<Part> = match kind {
+        let mut parts: Vec<Part> = match kind {
             Kind::Media | Kind::Photos => serde_json::from_value(m["parts"].clone())?,
             _ => vec![],
         };
         if parts.is_empty() && kind == Kind::Photos || kind == Kind::Media && !matches!(parts.len(), 1 | 2) {
             bail!("nothing to download was found");
+        }
+        // The site chooses these names, and "funny.apk" would open as an app.
+        let mut name = m["name"].as_str().unwrap_or("download").to_string();
+        for part in &mut parts {
+            part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
+        }
+        if kind == Kind::Media && safety::media_ext(name.rsplit('.').next().unwrap_or(""), "").is_empty() {
+            name.push_str(".mp4");
         }
         let source = m["source"].as_str().filter(|s| !s.is_empty()).context("no link")?.to_string();
         let only: Option<Vec<usize>> = serde_json::from_value(m["only"].clone()).context("bad file list")?;
@@ -341,7 +349,7 @@ impl Core {
             jobs.push(Job {
                 id,
                 kind,
-                name: file_name(m["name"].as_str().unwrap_or("download")),
+                name: file_name(&name),
                 source,
                 state: State::Active,
                 size: m["size"].as_u64().unwrap_or(0),

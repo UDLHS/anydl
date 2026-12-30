@@ -422,11 +422,14 @@ fn parse(text: &str, at: &Url) -> Result<Vec<Piece>> {
             bail!("the site sent a list of qualities instead of the video");
         } else if !line.starts_with('#') {
             let link = at.join(line).context("bad media link")?;
-            let range = range.take().map(|(n, start)| {
-                let start = start.unwrap_or_else(|| last_end.get(&link).copied().unwrap_or(0));
-                last_end.insert(link.clone(), start + n);
-                (start, n)
-            });
+            let range = match range.take() {
+                Some((n, start)) => {
+                    let start = start.unwrap_or_else(|| last_end.get(&link).copied().unwrap_or(0));
+                    last_end.insert(link.clone(), start.checked_add(n).context("bad playlist")?);
+                    Some((start, n))
+                }
+                None => None,
+            };
             pieces.push(Piece { link, range, key: keyed(&key, number), length });
             number += 1;
             length = 0.0;
@@ -532,5 +535,8 @@ mod tests {
             assert!(why(&format!("#EXTM3U\n#EXT-X-KEY:{key}\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST")).contains("copy-protected"));
         }
         assert!(why("#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:0@1\na.ts\n#EXT-X-ENDLIST").contains("bad playlist"));
+        // The second stretch starts where the first ended, and would end past the largest number.
+        let far = format!("#EXTM3U\n#EXT-X-BYTERANGE:9@{}\na.ts\n#EXT-X-BYTERANGE:9\na.ts\n#EXT-X-ENDLIST", u64::MAX - 9);
+        assert!(why(&far).contains("bad playlist"));
     }
 }
