@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.10 (2026-12-30)
+## 0.1.11 (2026-12-30)
 
-Security fixes. Please update.
+Security fixes. Please update. (0.1.10 was withdrawn before anyone downloaded it.)
 
 - **A settings file in Downloads can no longer run commands.** yt-dlp also read `yt-dlp.conf` from the folder anydl was started in, and opening a `.torrent` starts anydl in that file's folder. A site could put such a file there. Your own yt-dlp settings in your user folder still work.
 - **A program can't pose as a video.** A page could describe a `.bat` or `.exe` file as a video, and anydl kept that ending. Videos, sound and pictures now always get a media ending.
