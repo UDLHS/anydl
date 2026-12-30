@@ -183,9 +183,14 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     if cli.install_tools {
         return install_tools().await;
+    }
+
+    // The media tools run in another folder, so "." must be settled first.
+    for path in [&mut cli.out, &mut cli.cookies].into_iter().flatten() {
+        *path = std::path::absolute(&*path)?;
     }
 
     let mut text = cli.links.join("\n");

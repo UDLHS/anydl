@@ -345,7 +345,7 @@ function drawInfo(){
   let top = '', extra = '';
   if(info.kind==='media' || info.kind==='playlist'){
     top = `<div class="row" style="align-items:flex-start;gap:12px">
-      ${info.thumbnail?`<div class="thumb" style="background-image:url('${esc(info.thumbnail)}')"></div>`:''}
+      ${info.thumbnail?'<div class="thumb"></div>':''}
       <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
         <div style="font-weight:600;line-height:1.35">${esc(info.title)}</div>
         <div class="muted">${esc(info.site)}${info.duration?' · '+eta(info.duration).replace(' sec','s'):''}${info.kind==='playlist'?` · ${info.entries.length} items`:''}</div>
@@ -374,6 +374,9 @@ function drawInfo(){
     <div class="row"><label>Description</label><input class="inp" id="infoDesc" placeholder="optional"></div>
     ${sized?`<div class="row"><label>Size</label><div class="v" id="infoSize">${fmt(info.size)||(info.fromBrowser?'Checked when the transfer starts':'No total supplied')}</div></div>`:''}
     ${extra}${offerTools(info)}`;
+  // The site chose this address, so it must not become part of the page's text.
+  const thumb = $('#infoBody .thumb');
+  if(thumb && /^https?:/i.test(info.thumbnail)) thumb.style.backgroundImage = `url(${JSON.stringify(info.thumbnail)})`;
   bindOffer(info);
   $$('#qual .chip').forEach(c=>c.onclick=()=>{ $$('#qual .chip').forEach(x=>x.classList.remove('on')); c.classList.add('on'); onQuality(); });
   $('#infoCat').onchange = updatePath;

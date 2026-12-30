@@ -107,11 +107,8 @@ async fn fetch(client: &Client, u: &Url) -> Option<(Url, String)> {
     if !ct.is_empty() && !ct.contains("html") {
         return None;
     }
-    if resp.content_length().is_some_and(|l| l > 8 << 20) {
-        return None;
-    }
     let base = resp.url().clone();
-    let html = tokio::time::timeout(Duration::from_secs(30), resp.text()).await.ok()?.ok()?;
+    let html = tokio::time::timeout(Duration::from_secs(30), crate::safety::read_text(resp, 8 << 20)).await.ok()?.ok()?;
     Some((base, html))
 }
 

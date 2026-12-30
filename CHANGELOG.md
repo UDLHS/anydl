@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Security fixes. Please update when this is released.
+
+- **A settings file in Downloads can no longer run commands.** yt-dlp also read `yt-dlp.conf` from the folder anydl was started in, and opening a `.torrent` starts anydl in that file's folder. A site could put such a file there. Your own yt-dlp settings in your user folder still work.
+- **A program can't pose as a video.** A page could describe a `.bat` or `.exe` file as a video, and anydl kept that ending. Videos, sound and pictures now always get a media ending.
+- **Downloads are marked as coming from the internet, as browsers do.** Windows then checks programs with SmartScreen and opens Office documents in Protected View. The mark holds the site's address, never the full link.
+- anydl's window runs only its own code and can't send anything to other sites, even if a page's title or picture address tries to.
+- Invisible characters that make `holidayexe.mp4` out of a program's name are removed from file names. More names that Windows reserves for devices are refused.
+- Web pages and `.torrent` files that never end are cut off instead of filling the memory.
+- Web pages can't open anydl by faking clicks on magnet links.
+- Tools are no longer looked for in folders above the one anydl is installed in, such as `C:\tools`.
+
 ## 0.1.9 (2026-12-28)
 
 - **Download this video now gets the video on sites with a player from another site.** anydl used to offer the player's web page as an .html file. It now takes the video the browser is playing, with all its qualities, and names it after the page. If it can't find a video, it says so and doesn't offer the page.

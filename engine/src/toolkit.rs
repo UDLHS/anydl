@@ -157,6 +157,9 @@ pub async fn install(
             let _ = std::fs::remove_file(&got.path);
             bail!("{} doesn't match its published SHA-256, so it was deleted and not installed", tool.name);
         }
+        // Proven to be the maker's own file, so Windows needn't ask about it.
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(format!("{}:Zone.Identifier", got.path.display()));
         if got.path != ready {
             rename(&got.path, &ready).await?;
         }

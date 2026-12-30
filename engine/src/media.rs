@@ -6,7 +6,7 @@
 //! Streams yt-dlp can't hand over as plain HTTPS (HLS/DASH fragments) are
 //! downloaded by yt-dlp itself with parallel fragments.
 
-use crate::{engine, probe};
+use crate::{engine, probe, safety};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use indicatif::{HumanBytes, MultiProgress, ProgressBar};
@@ -70,28 +70,23 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Look in $ANYDL_TOOLS, a `tools` folder next to (or above) the program,
-    /// the folder anydl installs tools into, then PATH. Each program is
+    /// Look in $ANYDL_TOOLS, a `tools` folder next to the program, the folder
+    /// anydl installs tools into, then PATH. Each program is
     /// looked up on its own. None when there is neither yt-dlp nor gallery-dl.
     pub fn find() -> Option<Tools> {
         let mut ours: Vec<PathBuf> = Vec::new();
         if let Some(d) = std::env::var_os("ANYDL_TOOLS").filter(|d| !d.is_empty()) {
-            ours.push(PathBuf::from(d));
+            ours.extend(std::path::absolute(d));
         }
         if let Ok(me) = std::env::current_exe() {
-            let mut p = me.parent().map(Path::to_path_buf);
-            for _ in 0..5 {
-                let Some(d) = p else { break };
-                ours.push(d.join("tools"));
-                p = d.parent().map(Path::to_path_buf);
-            }
+            ours.extend(tool_folders(&me));
         }
         ours.extend(crate::toolkit::managed_dir());
         Tools::find_in(&ours, std::env::var_os("PATH").unwrap_or_default())
     }
 
     fn find_in(ours: &[PathBuf], path: OsString) -> Option<Tools> {
-        let on_path: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()).collect();
+        let on_path: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).collect();
         let program = |name: &str| ours.iter().chain(&on_path).map(|d| d.join(exe(name))).find(|p| p.is_file());
         let ytdlp = program("yt-dlp");
         let gallery_dl = program("gallery-dl");
@@ -139,6 +134,12 @@ impl Tools {
 
     fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
+        // Not where anydl was started: yt-dlp reads its settings from the current
+        // folder too, and they can run programs. Any site can put a "yt-dlp.conf"
+        // into Downloads, where opening a .torrent starts anydl.
+        if let Some(home) = program.parent().filter(|d| d.is_absolute()) {
+            c.current_dir(home);
+        }
         c.env("PATH", &self.path_env).stdin(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
         c.creation_flags(0x0800_0000); // no console window flashing
@@ -240,6 +241,14 @@ impl Tools {
         }
         Ok(())
     }
+}
+
+/// The `tools` folder next to the program. Folders above it only while anydl is
+/// being developed (in Cargo's `target`): others may be able to write to those,
+/// such as C:\\tools.
+fn tool_folders(program: &Path) -> Vec<PathBuf> {
+    let above = if program.components().any(|c| c.as_os_str() == "target") { 5 } else { 1 };
+    program.ancestors().skip(1).take(above).map(|d| d.join("tools")).collect()
 }
 
 const OUTDATED: &str = " (yt-dlp may be out of date)";
@@ -380,6 +389,7 @@ async fn gallery(ctx: &Ctx<'_>, url: &str, pb: &ProgressBar) -> Result<()> {
             first.get_or_insert(p.to_string());
         } else {
             got += 1;
+            safety::mark_from_internet(Path::new(&line), url);
             pb.set_message(format!("image {got}: {}", Path::new(&line).file_name().unwrap_or_default().to_string_lossy()));
             first.get_or_insert(line);
         }
@@ -780,7 +790,7 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
             format!("Downloading {what}")
         });
         let proto = p["protocol"].as_str().unwrap_or("https");
-        let ext = p["ext"].as_str().unwrap_or("bin");
+        let ext = safety::media_ext(p["ext"].as_str().unwrap_or_default(), "bin");
         let fid = probe::sanitize_filename(p["format_id"].as_str().unwrap_or("x"));
         let part_name = format!("{id}.f{fid}.{ext}.anydl-media");
         let path = if (proto == "https" || proto == "http") && p["url"].is_string() {
@@ -800,12 +810,13 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
         files.push(path);
     }
 
-    let src_ext = parts.last().and_then(|p| p["ext"].as_str()).unwrap_or("bin");
+    // A page can call its "video" anything, also "bat".
+    let src_ext = safety::media_ext(parts.last().and_then(|p| p["ext"].as_str()).unwrap_or_default(), "m4a");
     let final_ext = match ctx.mo.audio.as_deref() {
         Some("mp3") => "mp3",
         Some("m4a") => "m4a",
         Some(_) => src_ext,
-        None => v["ext"].as_str().unwrap_or("mkv"),
+        None => safety::media_ext(v["ext"].as_str().unwrap_or("mkv"), "mp4"),
     };
     let out = free_path(ctx.dir, &format!("{base}.{final_ext}"));
     pb.set_message("finishing...");
@@ -842,6 +853,7 @@ async fn download_info(ctx: &Ctx<'_>, v: &Value, page_url: &str, pb: &ProgressBa
         }
         _ => std::fs::rename(&files[0], &out).context("couldn't rename the finished file")?,
     }
+    safety::mark_from_internet(&out, webpage);
     for f in &files {
         let _ = std::fs::remove_file(f);
     }
@@ -889,7 +901,8 @@ async fn ytdlp_download(ctx: &Ctx<'_>, page: &str, fid: &str, part_name: &str, p
             "download:%(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s %(progress.speed)s",
         ])
         .arg("-o")
-        .arg(&out)
+        // "%" starts a placeholder there.
+        .arg(out.to_string_lossy().replace('%', "%%"))
         .arg("--")
         .arg(page)
         .stdout(Stdio::piped())
@@ -966,6 +979,29 @@ mod update_tests {
         // No backup copies left behind.
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    /// yt-dlp and others read settings from the folder they run in.
+    #[tokio::test]
+    async fn tools_do_not_run_where_anydl_was_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("yt-dlp.cmd");
+        std::fs::write(&fake, "@echo off\r\necho %CD%\r\n").unwrap();
+        let ours = [dir.path().to_path_buf()];
+        std::fs::write(dir.path().join(exe("yt-dlp")), "").unwrap();
+        let tools = Tools::find_in(&ours, Default::default()).unwrap();
+        let out = tools.command(&fake).output().await.unwrap();
+        let ran_in = std::fs::canonicalize(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+        assert_eq!(ran_in, std::fs::canonicalize(dir.path()).unwrap());
+        assert_ne!(ran_in, std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn tools_come_only_from_beside_the_installed_program() {
+        use super::tool_folders;
+        use std::path::Path;
+        assert_eq!(tool_folders(Path::new(r"C:\Users\me\AppData\Local\anydl\anydl.exe")), [Path::new(r"C:\Users\me\AppData\Local\anydl\tools")]);
+        assert!(tool_folders(Path::new(r"D:\anydl\engine\target\release\anydl.exe")).contains(&r"D:\anydl\tools".into()));
     }
 
     #[test]
