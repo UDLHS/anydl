@@ -471,6 +471,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("anydl-data"));
+            // Opening a .torrent starts anydl in that file's folder, often Downloads.
+            // Programs look for files of theirs in the current folder, so leave it.
+            let _ = std::fs::create_dir_all(&data_dir).and_then(|_| std::env::set_current_dir(&data_dir));
             bridge::clean_old_cookies(&data_dir);
             let mgr = Manager::new(app.handle().clone(), data_dir)?;
             app.manage(mgr.clone());

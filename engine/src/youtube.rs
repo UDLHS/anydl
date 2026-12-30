@@ -58,7 +58,7 @@ async fn fetch(ua: &str, link: &str) -> Option<String> {
         .ok()?
         .error_for_status()
         .ok()?;
-    let body = resp.bytes().await.ok()?;
+    let body = crate::safety::read_limited(resp, MAX_PAGE as usize).await.ok()?;
     let mut page = Vec::new();
     if body.starts_with(&[0x1f, 0x8b]) {
         flate2::read::GzDecoder::new(&body[..]).take(MAX_PAGE).read_to_end(&mut page).ok()?;

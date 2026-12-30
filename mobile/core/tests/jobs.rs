@@ -346,6 +346,19 @@ fn pictures_go_into_their_own_folder() {
     assert_eq!(hash(&phone.out("One.jpeg")), sha256(&pattern(1, 200 << 10)));
 }
 
+/// A site may call its "video" an app, which would open the installer.
+#[test]
+fn a_video_or_picture_never_becomes_an_app() {
+    let (web, phone) = (files(200 << 10), Phone::new());
+    let core = phone.open();
+    for (kind, name) in [("media", "Funny cats.apk"), ("photos", "Cat")] {
+        let part = json!({"url": web.url("/1"), "ext": "apk"});
+        ask(&core, json!({"do": "add", "kind": kind, "source": "https://example.org/v", "name": name, "parts": [part]}));
+        state(&core, "done");
+    }
+    assert!(phone.out("Funny cats.apk.mp4").is_file() && phone.out("Cat.jpg").is_file());
+}
+
 #[test]
 fn a_download_waits_for_wifi_and_can_be_told_not_to() {
     let (web, phone) = (files(40 << 20), Phone::new());

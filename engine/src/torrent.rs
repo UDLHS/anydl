@@ -250,6 +250,9 @@ impl Torrents {
                 let _ = std::fs::remove_file(out.join(Path::new(&f.path)));
             }
         }
+        for f in &wanted {
+            crate::safety::mark_from_internet(&out.join(Path::new(&f.path)), "");
+        }
         live.done.store(live.total.load(SeqCst), SeqCst);
         Ok(result)
     }
@@ -307,16 +310,13 @@ pub fn files_of(torrent: &[u8]) -> Result<(String, bool, Vec<PathBuf>)> {
 }
 
 fn safe_component(c: &str) -> bool {
-    const DEVICES: [&str; 22] = [
-        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
-        "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-    ];
-    let stem = c.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
     !c.is_empty()
         && c != "."
         && c != ".."
         && !c.chars().any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control())
-        && !DEVICES.contains(&stem.as_str())
+        // Only the two that turn letters around. Others appear in honest Arabic and Hebrew names.
+        && !c.contains(['\u{202d}', '\u{202e}'])
+        && !crate::safety::is_device_name(c)
         && matches!(Path::new(c).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)])
 }
 
@@ -333,7 +333,8 @@ async fn source(src: &str) -> Result<AddTorrent<'static>> {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             None,
         )?;
-        let bytes = client.get(s).send().await?.error_for_status()?.bytes().await?;
+        let answer = client.get(s).send().await?.error_for_status()?;
+        let bytes = crate::safety::read_limited(answer, crate::safety::MOST_TORRENT).await?;
         if bytes.first() != Some(&b'd') {
             bail!("that link didn't give a .torrent file");
         }
@@ -349,6 +350,7 @@ async fn source(src: &str) -> Result<AddTorrent<'static>> {
 fn sanitize(name: &str) -> String {
     let s: String = name
         .chars()
+        .filter(|c| !crate::safety::changes_direction(*c))
         .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
         .collect();
     let s = s.trim().trim_end_matches('.').to_string();
@@ -384,7 +386,7 @@ mod tests {
 
     #[test]
     fn refuses_names_that_leave_the_folder() {
-        for bad in ["C:", "..", ".", "", "a\\b", "a/b", "file.txt:stream", "NUL", "com1.txt", "aux ", "x\u{1}"] {
+        for bad in ["C:", "..", ".", "", "a\\b", "a/b", "file.txt:stream", "NUL", "com1.txt", "aux ", "x\u{1}", "com\u{b9}", "movie\u{202e}4pm.exe"] {
             assert!(!safe_component(bad), "{bad:?}");
         }
         for ok in ["ubuntu.iso", "Season 1", "con-tent.txt", "..hidden", "a.b.c"] {

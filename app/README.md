@@ -64,7 +64,7 @@ It is in [`extension/`](../extension/), in plain JavaScript without a build step
 | `youtube.js` | Runs inside YouTube's page and reads the player's title and qualities |
 | `popup.html`, `popup.js` | Settings, pairing and the connection state |
 
-`tests/handoff.cjs`, `tests/players.cjs` and `tests/youtube.cjs` run these files with a pretend browser.
+`tests/content.cjs`, `tests/handoff.cjs`, `tests/players.cjs` and `tests/youtube.cjs` run these files with a pretend browser.
 
 ## What the installer does
 

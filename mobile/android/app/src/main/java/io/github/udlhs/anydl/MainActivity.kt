@@ -164,11 +164,29 @@ class ShareActivity : ComponentActivity() {
             data.scheme == "content" -> {
                 val copy = File.createTempFile("opened", ".torrent", cacheDir)
                 val copied = runCatching {
-                    contentResolver.openInputStream(data)!!.use { from -> copy.outputStream().use { from.copyTo(it) } }
+                    contentResolver.openInputStream(data)!!.use { from ->
+                        copy.outputStream().use { to ->
+                            // Another app decides what comes, so it must not fill the phone.
+                            val buffer = ByteArray(64 shl 10)
+                            var size = 0
+                            while (true) {
+                                val n = from.read(buffer)
+                                if (n < 0) break
+                                size += n
+                                check(size <= BIGGEST)
+                                to.write(buffer, 0, n)
+                            }
+                        }
+                    }
                 }
-                if (copied.isSuccess) copy.path else null
+                if (copied.isSuccess) copy.path else null.also { copy.delete() }
             }
             else -> data.toString()
         }
+    }
+
+    private companion object {
+        /** Far more than any real .torrent file. */
+        const val BIGGEST = 64 shl 20
     }
 }

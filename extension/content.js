@@ -18,6 +18,8 @@
 
   // Magnet links go to anydl (when it's running), like browser downloads do.
   document.addEventListener('click', e => {
+    // A page can fake clicks. Only a person's counts, or a script reacting to one.
+    if (!e.isTrusted && !navigator.userActivation?.isActive) return;
     if (!takeOver || e.button !== 0 || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
     const a = e.target.closest && e.target.closest('a[href^="magnet:" i]');
     if (!a) return;

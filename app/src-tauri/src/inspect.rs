@@ -110,7 +110,8 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // Not a slice of `s`: a letter of several bytes may follow.
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -583,4 +584,33 @@ async fn images_or_files(
 
 fn short(e: &anyhow::Error) -> String {
     format!("{e:#}").lines().take(2).collect::<Vec<_>>().join(" — ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_names_with_any_letters() {
+        assert_eq!(percent_decode("a%20b%2Fc"), "a b/c");
+        assert_eq!(percent_decode("%E0%B6%85.mp4"), "\u{d85}.mp4");
+        // A lone "%" before a letter of several bytes.
+        for odd in ["100%\u{d85}", "%a\u{e9}", "%", "%4", "%zz"] {
+            assert_eq!(percent_decode(odd), odd);
+        }
+    }
+
+    /// The window can start downloads and open files, so nothing a site sends
+    /// may ever run in it.
+    #[test]
+    fn the_window_runs_only_its_own_scripts() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let policy = config["app"]["security"]["csp"].as_str().expect("no content security policy");
+        let rules: Vec<&str> = policy.split(';').map(str::trim).collect();
+        for rule in ["default-src 'none'", "script-src 'self'", "connect-src ipc: http://ipc.localhost", "base-uri 'none'"] {
+            assert!(rules.contains(&rule), "{rule} is missing in {policy}");
+        }
+        let page = include_str!("../../ui/index.html");
+        assert!(!page.contains(" onclick=") && page.matches("<script").count() == 1);
+    }
 }

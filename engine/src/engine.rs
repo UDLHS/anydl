@@ -1029,6 +1029,8 @@ pub async fn download_opened(
         }
         return Err(Paused.into());
     }
+    // Before it gets its real name, so nobody can open it unmarked.
+    crate::safety::mark_from_internet(&part, info.origin.as_str());
     publish(&part, &final_path).context("couldn't rename the finished file")?;
     let _ = std::fs::remove_file(&meta_path);
     Ok(Outcome {
