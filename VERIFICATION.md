@@ -101,7 +101,8 @@ New tests cover what a site can control: file names and endings, page and torren
 
 A separate copy of the PC app was driven through its real window, started in a folder with a planted `yt-dlp.conf`: its command didn't run. A page that described a program as a video got an `.mp4`, a file name with a hidden ending showed the real one, and every download was marked as coming from the internet. A normal video, a plain file, a file from python.org and a YouTube video downloaded, as did the videos on pages at `/bat` and `/zip`.
 
-On a phone (TECNO POVA 5, Android 14), a separate copy of the app passed the same page, file name, video and YouTube checks. A `.torrent` file opened, and one of 66 MB was not opened. Not checked: the extension's change in a real browser, and the correction for a video titled just `mp3` on a phone.
+On a phone (TECNO POVA 5, Android 14), a separate copy of the app passed the same page, file name, video and YouTube checks. A `.torrent` file opened, and one of 66 MB was not opened.
+Both release builds were then installed over the previous versions. On the PC, the list of 43 downloads and the settings stayed. The extension reloaded itself after the first download in Chrome, and the next one opened in anydl. On the phone, the list stayed, and a video titled just `mp3` was saved as `mp3.mp4`. Not checked: a page that fakes clicks in a real browser (a test with a pretend browser covers it), and opening a `.torrent` file on the PC.
 
 ## Remaining validation
 
