@@ -17,6 +17,7 @@ This page covers [Windows](#windows), the [browser extension](#the-browser-exten
 | Opened `.torrent` files, and addresses of torrent network nodes | `%APPDATA%\dev.anydl.desktop\torrents` and `torrent` | Same as settings |
 | Media tools, if you installed them | `%LOCALAPPDATA%\dev.anydl.desktop\tools` | Same as settings |
 | Server names and the connection count that worked best | `%LOCALAPPDATA%\anydl\hosts.json` | Delete the file |
+| The site's address (such as `https://example.com/`), as the internet mark that browsers also add | Inside each downloaded file | File > Properties > Unblock |
 
 ### Things you choose
 
