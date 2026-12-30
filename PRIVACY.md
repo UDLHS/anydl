@@ -21,7 +21,7 @@ This page covers [Windows](#windows), the [browser extension](#the-browser-exten
 
 ### Things you choose
 
-These are off until you turn them on. anydl asks about them when it first starts, and they are all in Options.
+anydl asks about these when it first starts. All three are ticked for you, but nothing is on until you click **Save and continue**, so untick what you don't want. You can change them later in Options.
 
 - **Clipboard:** anydl reads text you copy to see whether it is a download link. The text isn't saved or sent.
 - **Start with Windows.**

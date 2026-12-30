@@ -32,7 +32,7 @@ A free, open-source download manager for Windows and Android. It downloads files
    ```
 
 3. Run the installer. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.
-4. Start **anydl** from the Start menu and answer the welcome questions. **Start with Windows** is worth ticking, because the browser can only send downloads while anydl is running.
+4. Start **anydl** from the Start menu and answer the welcome questions. Keep **Start with Windows** ticked, because the browser can only send downloads while anydl is running.
 
 ### 2. Connect your browser
 
