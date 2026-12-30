@@ -24,6 +24,13 @@ def offered(*formats, **info):
 
 
 class Lookup(unittest.TestCase):
+    def test_a_mix_is_its_first_video(self):
+        site = "https://www.youtube.com/"
+        for kind in ("RD", "RDMM", "RDAMVM"):
+            self.assertEqual(lookup._playable(f"{site}playlist?list={kind}abc_DEF-123&si=x"), f"{site}watch?v=abc_DEF-123")
+        for other in ("playlist?list=PL1", "playlist?list=RDCLAK5uy_abc_DEF-123", "watch?v=abc_DEF-123&list=RDabc_DEF-123"):
+            self.assertEqual(lookup._playable(site + other), site + other)
+
     def test_hls(self):
         got = offered(form("m3u8_native", AVC, AAC, 480, tbr=800), form("m3u8_native", AVC, AAC, 720))
         self.assertEqual(list(got), ["720p", "480p"])

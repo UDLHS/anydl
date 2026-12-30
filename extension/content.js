@@ -108,7 +108,8 @@
   // inside a playlist has &index=. Hover previews play in one shared player
   // laid over the card, so read the links under the pointer, not the video's.
   const YT = /(^|\.)youtube\.com$/.test(location.hostname);
-  const playlistUrl = id => 'https://www.youtube.com/playlist?list=' + encodeURIComponent(id);
+  // A Mix (RD…) has no page of its own: it opens only together with a video.
+  const playlistUrl = (id, v) => 'https://www.youtube.com/' + (v && /^RD(?!CLAK)/.test(id) ? 'watch?v=' + encodeURIComponent(v) + '&' : 'playlist?') + 'list=' + encodeURIComponent(id);
   const videoOnly = href => { const u = new URL(href); for (const k of ['list', 'index', 'pp', 'start_radio']) u.searchParams.delete(k); return u.href; };
   // The preview player lies on top of the card with its own plain video
   // link, so look at every link under the pointer: if any is a playlist
@@ -127,7 +128,7 @@
       if (u.pathname === '/watch' || u.pathname.startsWith('/shorts/')) {
         // A video inside a playlist (&index=) is just that video.
         if (u.searchParams.has('index')) return { kind: 'video', url: videoOnly(u.href) };
-        if (list) return { kind: 'playlist', url: playlistUrl(list) };
+        if (list) return { kind: 'playlist', url: playlistUrl(list, u.searchParams.get('v')) };
         video = video || { kind: 'video', url: videoOnly(u.href) };
       }
     }
@@ -136,8 +137,8 @@
   function targetFor(v, x, y) {
     if (YT) {
       if (location.pathname === '/watch' && v.closest('#movie_player')) {
-        const list = new URL(location.href).searchParams.get('list');
-        return { kind: 'video', url: videoOnly(location.href), list: list ? playlistUrl(list) : null };
+        const here = new URL(location.href).searchParams, list = here.get('list');
+        return { kind: 'video', url: videoOnly(location.href), list: list ? playlistUrl(list, here.get('v')) : null };
       }
       const t = ytLinkAt(x, y);
       if (t) return t;

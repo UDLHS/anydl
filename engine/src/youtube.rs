@@ -34,7 +34,38 @@ pub fn video_id(link: &str) -> Option<String> {
         },
         _ => None,
     }?;
-    (id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))).then_some(id)
+    is_id(&id).then_some(id)
+}
+
+fn is_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A Mix never ends. This many videos are what YouTube shows beside the player.
+pub const MIX_ITEMS: &str = "1:25";
+
+/// The link that opens a YouTube Mix, for any link to one. Mixes have no
+/// playlist page, and "My Mix" (RDMM…) opens only for its owner: the public
+/// Mix of the same video is used. None for everything else.
+pub fn mix(link: &str) -> Option<String> {
+    let u = url::Url::parse(link.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    if !matches!(host.trim_start_matches("www."), "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtu.be") {
+        return None;
+    }
+    let query = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let list = query("list")?;
+    // YouTube Music's own lists (RDCLAK…) do have a page.
+    let rest = list.strip_prefix("RD").filter(|r| !r.starts_with("CLAK"))?;
+    let id = ["", "MM", "AMVM"]
+        .iter()
+        .filter_map(|kind| rest.strip_prefix(kind))
+        .find(|id| is_id(id))
+        .map(str::to_owned)
+        .or_else(|| query("v"))
+        .or_else(|| u.path_segments()?.next().map(str::to_owned))
+        .filter(|id| is_id(id))?;
+    Some(format!("https://www.youtube.com/watch?v={id}&list=RD{id}"))
 }
 
 /// Look at the video page. None when it doesn't settle the matter (private,
@@ -119,6 +150,32 @@ fn parse(page: &str, id: &str, link: &str) -> Option<MediaInfo> {
 mod tests {
     use super::*;
     const ID: &str = "abc_DEF-123";
+
+    #[test]
+    fn every_link_to_a_mix_opens_the_public_one() {
+        let want = "https://www.youtube.com/watch?v=abc_DEF-123&list=RDabc_DEF-123";
+        for l in [
+            "https://www.youtube.com/playlist?list=RDMMabc_DEF-123",
+            "https://www.youtube.com/playlist?list=RDabc_DEF-123",
+            "https://music.youtube.com/playlist?list=RDAMVMabc_DEF-123",
+            // Further on in the Mix.
+            "https://www.youtube.com/watch?v=zzzzzzzzzzz&list=RDabc_DEF-123&index=4",
+            // The list doesn't name a video.
+            "https://www.youtube.com/watch?v=abc_DEF-123&list=RDMM&start_radio=1",
+            "https://youtu.be/abc_DEF-123?list=RDEMxyz",
+        ] {
+            assert_eq!(mix(l).as_deref(), Some(want), "{l}");
+        }
+        for l in [
+            "https://www.youtube.com/playlist?list=PL1",
+            "https://www.youtube.com/playlist?list=RDCLAK5uy_abc_DEF-123",
+            "https://www.youtube.com/playlist?list=RDEMxyz",
+            "https://www.youtube.com/watch?v=abc_DEF-123",
+            "https://notyoutube.com/playlist?list=RDabc_DEF-123",
+        ] {
+            assert_eq!(mix(l), None, "{l}");
+        }
+    }
 
     #[test]
     fn single_videos_are_recognised_and_playlists_are_not() {

@@ -95,14 +95,16 @@ Tests cover keeping the media of each frame apart, also after Chrome puts the ex
 
 A separate copy of the app was driven through its real window with the real extension, in a temporary browser profile. The test page held a player from another host, and its video server refused requests without the player's address. The video was saved whole in every quality, and also when there was only one. With no video to find, anydl showed an error and didn't offer the page. The same was then checked by hand on a real site. Not covered: subtitles in a separate file, copy-protected video, and finding these videos from a pasted page link.
 
-### Security fixes (0.1.10, Android 0.1.2)
+### Security fixes and YouTube Mixes (0.1.11, Android 0.1.3)
 
-New tests cover what a site can control: file names and endings, page and torrent sizes, faked clicks in the extension, and what may run in anydl's window. 79 engine tests, 24 app tests, 23 tests of the phone's download list and 43 Node tests pass.
+New tests cover what a site can control: file names and endings, page and torrent sizes, faked clicks in the extension, and what may run in anydl's window. 80 engine tests, 24 app tests, 23 tests of the phone's download list and 43 Node tests pass.
 
 A separate copy of the PC app was driven through its real window, started in a folder with a planted `yt-dlp.conf`: its command didn't run. A page that described a program as a video got an `.mp4`, a file name with a hidden ending showed the real one, and every download was marked as coming from the internet. A normal video, a plain file, a file from python.org and a YouTube video downloaded, as did the videos on pages at `/bat` and `/zip`.
 
 On a phone (TECNO POVA 5, Android 14), a separate copy of the app passed the same page, file name, video and YouTube checks. A `.torrent` file opened, and one of 66 MB was not opened.
-Both release builds were then installed over the previous versions. On the PC, the list of 43 downloads and the settings stayed. The extension reloaded itself after the first download in Chrome, and the next one opened in anydl. On the phone, the list stayed, and a video titled just `mp3` was saved as `mp3.mp4`. Not checked: a page that fakes clicks in a real browser (a test with a pretend browser covers it), and opening a `.torrent` file on the PC.
+The Mix link that had failed was opened in a separate copy of the PC app: 25 videos were listed after 3.3 s, and the first one downloaded. A video without a Mix is offered on its own. The welcome window was checked in a browser preview: ticked for a new user, nothing on before saving, and unchanged choices for someone who updates.
+
+The release builds of 0.1.10 and Android 0.1.2, which were withdrawn because of the Mix links, had been installed over the previous versions. On the PC, the list of 43 downloads and the settings stayed. The extension reloaded itself after the first download in Chrome, and the next one opened in anydl. On the phone, the list stayed, and a video titled just `mp3` was saved as `mp3.mp4`. Not checked: a page that fakes clicks in a real browser (a test with a pretend browser covers it), and opening a `.torrent` file on the PC.
 
 ## Remaining validation
 

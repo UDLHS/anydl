@@ -767,9 +767,11 @@ on('job-finished', ev=>{ refresh();
 });
 
 /* ---------- first start ---------- */
-// Asked once. People updating from 0.1.1 see what they already had.
+// Asked once. All three are ticked on a new installation, but nothing is on
+// until it is saved. People updating from 0.1.1 see what they already had.
 async function firstStart(){
-  $('#wClip').checked = settings.clipboard_watch; $('#wBoot').checked = settings.start_with_windows; $('#wUpnp').checked = settings.upnp;
+  const fresh = !settings.clipboard_watch && !settings.start_with_windows && !settings.upnp;
+  $('#wClip').checked = fresh || settings.clipboard_watch; $('#wBoot').checked = fresh || settings.start_with_windows; $('#wUpnp').checked = fresh || settings.upnp;
   show('#dSetup');
   $('#wOk').onclick = async()=>{
     const next = { ...settings, clipboard_watch:$('#wClip').checked, start_with_windows:$('#wBoot').checked, upnp:$('#wUpnp').checked, setup_done:true };
@@ -794,7 +796,7 @@ async function firstStart(){
 
 /* ---------- fake backend for checking the UI in a browser ---------- */
 function mock(cmd, a){
-  const M = window.__mock ||= (()=>{ const t=Date.now()/1000|0; return { id: 10, settings: {download_dir:'C:\\Users\\you\\Downloads',category_folders:true,max_parallel:3,max_conns:32,speed_limit_kb:0,clipboard_watch:true,close_to_tray:true,dark:false,default_quality:1080,setup_done:false},
+  const M = window.__mock ||= (()=>{ const t=Date.now()/1000|0; return { id: 10, settings: {download_dir:'C:\\Users\\you\\Downloads',category_folders:true,max_parallel:3,max_conns:32,speed_limit_kb:0,clipboard_watch:false,close_to_tray:true,dark:false,default_quality:1080,setup_done:false},
     jobs: [
       {id:1,url:'https://dl.google.com/go/go1.23.4.windows-amd64.zip',kind:'file',name:'go1.23.4.windows-amd64.zip',dir:'C:\\Users\\you\\Downloads\\Compressed',category:'Compressed',size:75917312,done:30000000,status:'running',site:'dl.google.com',added:t-60,resumable:true},
       {id:2,url:'https://www.youtube.com/watch?v=aqz-KE-bpKQ',kind:'media',name:'Big Buck Bunny 60fps 4K.mp4',dir:'C:\\Users\\you\\Downloads\\Video',path:'C:\\Users\\you\\Downloads\\Video\\Big Buck Bunny 60fps 4K.mp4',category:'Video',size:100588134,done:100588134,status:'done',site:'Youtube',added:t-3600,finished:t-3000},

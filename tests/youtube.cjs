@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const script = name => fs.readFileSync(require.resolve('../extension/'+name+'.js'),'utf8');
 const id = 'abcdefghijk';
 
-function page() {
+function page(list = 'demo') {
   const events = {}, controls = {}, attrs = {}, sent = [];
   const rect = {width:840,height:510,top:60,left:40,bottom:570,right:880};
   const element = () => ({
@@ -35,7 +35,7 @@ function page() {
   };
   const video = {...element(),tagName:'VIDEO',closest:()=>player};
   const document = {title:'Window',querySelector(){},createElement:element,addEventListener(name,fn){events[name]=fn}};
-  const location = new URL('https://www.youtube.com/watch?v='+id+'&list=demo&index=2');
+  const location = new URL('https://www.youtube.com/watch?v='+id+'&list='+list+'&index=2');
   const chrome = {runtime:{sendMessage(msg,callback){
     if(msg.type==='settings') return callback({showButton:true,takeOver:true});
     sent.push(msg);callback({ok:true});
@@ -76,6 +76,11 @@ test('player level fallback, audio and playlist actions stay separate',()=>{
   playlist.open();
   playlist.controls['.alt'].onclick();
   assert.match(playlist.sent[0].pageUrl,/playlist\?list=demo/);
+  // A Mix has no playlist page, so its video goes along.
+  const mix=page('RDMM');
+  mix.open();
+  mix.controls['.alt'].onclick();
+  assert.match(mix.sent[0].pageUrl,new RegExp('watch\\?v='+id+'&list=RDMM$'));
 });
 test('ignore stale players, synthetic choices and navigation while the menu is open',()=>{
   const {sent,player,open,menu,location}=page();

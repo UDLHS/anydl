@@ -45,6 +45,12 @@ class _Log:
     warning = error = debug
 
 
+def _playable(url):
+    """A YouTube Mix has no playlist page: use the video it is made from."""
+    mix = re.match(r"https?://(?:www\.|m\.|music\.)?youtube\.com/playlist\?(?:[^#]*&)?list=RD(?:MM|AMVM)?([\w-]{11})(?:[&#]|$)", url)
+    return f"https://www.youtube.com/watch?v={mix[1]}" if mix else url
+
+
 def look_up(url, cookies=""):
     """JSON for the app: what was found and in which qualities, or an error.
 
@@ -56,7 +62,7 @@ def look_up(url, cookies=""):
             # Ours first: the list ends with one that accepts every address.
             ydl.add_info_extractor(TikTokPhotoIE())
             ydl.add_default_info_extractors()
-            info = ydl.extract_info(url, download=False)
+            info = ydl.extract_info(_playable(url), download=False)
         entries = [e for e in info.get("entries") or [] if e]
         return json.dumps(_describe(entries[0] if entries else info, url))
     except Exception as error:

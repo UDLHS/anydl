@@ -28,11 +28,11 @@ A free, open-source download manager for Windows and Android. It downloads files
 2. The installer isn't code-signed yet, so check it. Run this in PowerShell with your file's name, and compare the result with the SHA-256 on the release page:
 
    ```powershell
-   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.10_x64-setup.exe"
+   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.11_x64-setup.exe"
    ```
 
 3. Run the installer. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.
-4. Start **anydl** from the Start menu and answer the welcome questions. **Start with Windows** is worth ticking, because the browser can only send downloads while anydl is running.
+4. Start **anydl** from the Start menu and answer the welcome questions. Keep **Start with Windows** ticked, because the browser can only send downloads while anydl is running.
 
 ### 2. Connect your browser
 

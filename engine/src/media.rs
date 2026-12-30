@@ -430,9 +430,11 @@ async fn videos(ctx: &Ctx<'_>, url: &str, pb: &ProgressBar) -> Result<()> {
     let fmt = ctx.mo.format();
     let mut args = vec!["-J", "--flat-playlist", "-f", fmt.as_str(), "-S", "res,ext:mp4:m4a"];
     args.push(if ctx.mo.no_playlist { "--no-playlist" } else { "--yes-playlist" });
-    if let Some(items) = &ctx.mo.items {
-        args.extend(["--playlist-items", items.as_str()]);
+    let mix = crate::youtube::mix(url).filter(|_| !ctx.mo.no_playlist);
+    if let Some(items) = ctx.mo.items.as_deref().or(mix.as_ref().map(|_| crate::youtube::MIX_ITEMS)) {
+        args.extend(["--playlist-items", items]);
     }
+    let url = mix.as_deref().unwrap_or(url);
     let v = ctx.tools.json(ctx.mo, &args, url).await?;
 
     match v["_type"].as_str() {
@@ -514,9 +516,14 @@ pub(crate) fn qualities(formats: &[Value]) -> (Vec<Quality>, Option<u64>) {
 /// Look at a media link without downloading. A [`NoMedia`] error means
 /// there's no video or audio (try images or the page's files next).
 pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaInfo> {
-    let mut url = url.to_string();
+    let mix = crate::youtube::mix(url);
+    let mut args = vec!["-J", "--flat-playlist", "--yes-playlist"];
+    if mix.is_some() {
+        args.extend(["--playlist-items", crate::youtube::MIX_ITEMS]);
+    }
+    let mut url = mix.unwrap_or_else(|| url.to_string());
     for _ in 0..3 {
-        let v = tools.json(mo, &["-J", "--flat-playlist", "--yes-playlist"], &url).await?;
+        let v = tools.json(mo, &args, &url).await?;
         let s = |k: &str| v[k].as_str().map(str::to_string);
         match v["_type"].as_str() {
             Some("url") | Some("url_transparent") => {
