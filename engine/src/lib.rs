@@ -13,6 +13,7 @@ pub mod media;
 pub mod meta;
 pub mod probe;
 pub mod resolve;
+pub mod safety;
 pub mod scan;
 pub mod toolkit;
 pub mod torrent;

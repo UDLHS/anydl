@@ -356,7 +356,8 @@ pub(crate) fn filename_from_url(u: &Url) -> Option<String> {
 
 /// Make a name safe for Windows (and everything else).
 pub fn sanitize_filename(name: &str) -> String {
-    let mut s: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let shown = name.chars().filter(|c| !crate::safety::changes_direction(*c));
+    let mut s: String = shown.map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     s = s.trim().trim_end_matches(['.', ' ']).to_string();
     let mut units = 0;
     s = s
@@ -367,12 +368,7 @@ pub fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     s.truncate(s.trim_end_matches(['.', ' ']).len());
-    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2",
-        "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if RESERVED.contains(&stem.as_str()) {
+    if crate::safety::is_device_name(&s) {
         s.insert(0, '_');
     }
     if s.is_empty() {
@@ -461,5 +457,10 @@ mod tests {
         assert_eq!(sanitize_filename("a/b:c?.mp4"), "a_b_c_.mp4");
         assert_eq!(sanitize_filename("con.txt"), "_con.txt");
         assert_eq!(sanitize_filename("  ..."), "download");
+        assert_eq!(sanitize_filename("COM\u{b9} .zip"), "_COM\u{b9} .zip");
+        // Shown as "movieexe.mp4", but it is a program.
+        assert_eq!(sanitize_filename("movie\u{202e}4pm.exe"), "movie4pm.exe");
+        // Sinhala needs its invisible joiner.
+        assert_eq!(sanitize_filename("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}.mp4"), "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}.mp4");
     }
 }

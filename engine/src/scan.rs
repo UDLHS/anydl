@@ -86,7 +86,7 @@ fn og_image(html: &str, base: &Url) -> Option<Url> {
             if let Some(c) = tag.find("content=") {
                 let rest = &tag[c + 8..];
                 let q = rest.chars().next()?;
-                if let Some(v) = rest[1..].split(q).next() {
+                if let Some(v) = rest[q.len_utf8()..].split(q).next() {
                     if let Ok(u) = base.join(&v.replace("&amp;", "&")) {
                         return Some(u);
                     }
@@ -130,7 +130,7 @@ pub async fn scan(client: &Client, page: &str) -> Result<Vec<Found>> {
 pub async fn scan_page(client: &Client, page: &str) -> Result<(Vec<Found>, Option<String>)> {
     let resp = client.get(page).send().await.context("couldn't open the page")?;
     let base = resp.url().clone();
-    let html = resp.text().await.context("couldn't read the page")?;
+    let html = crate::safety::read_text(resp, crate::safety::MOST_PAGE).await.context("couldn't read the page")?;
     Ok((find_files(&html, &base), page_title(&html)))
 }
 
@@ -217,5 +217,7 @@ mod tests {
         let f = find_files(html, &base);
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].url, "https://i.example.com/photo.jpg?w=1200&q=9");
+        // Not a quote, and longer than one byte.
+        find_files("<meta property=og:image content=\u{201d}x.jpg\u{201d}>", &base);
     }
 }
