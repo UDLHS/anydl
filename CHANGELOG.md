@@ -13,6 +13,7 @@ Security fixes. Please update.
 - Web pages can't open anydl by faking clicks on magnet links.
 - Tools are no longer looked for in folders above the one anydl is installed in, such as `C:\tools`.
 - A page whose address ends in just a word such as `/zip` or `/bat` is read as a page again, so the video on it is found.
+- **YouTube Mixes open, and within seconds.** Downloading a Mix ended with "This playlist type is unviewable". anydl now lists its first 25 videos. For My Mix, which YouTube shows only to you, it uses the public Mix of the same song.
 
 ## 0.1.9 (2026-12-28)
 
