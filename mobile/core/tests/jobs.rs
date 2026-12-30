@@ -351,12 +351,14 @@ fn pictures_go_into_their_own_folder() {
 fn a_video_or_picture_never_becomes_an_app() {
     let (web, phone) = (files(200 << 10), Phone::new());
     let core = phone.open();
-    for (kind, name) in [("media", "Funny cats.apk"), ("photos", "Cat")] {
+    for (kind, name) in [("media", "Funny cats.apk"), ("media", "mp3"), ("photos", "Cat")] {
         let part = json!({"url": web.url("/1"), "ext": "apk"});
         ask(&core, json!({"do": "add", "kind": kind, "source": "https://example.org/v", "name": name, "parts": [part]}));
         state(&core, "done");
     }
-    assert!(phone.out("Funny cats.apk.mp4").is_file() && phone.out("Cat.jpg").is_file());
+    for name in ["Funny cats.apk.mp4", "mp3.mp4", "Cat.jpg"] {
+        assert!(phone.out(name).is_file(), "{name}");
+    }
 }
 
 #[test]

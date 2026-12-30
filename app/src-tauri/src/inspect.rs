@@ -83,7 +83,8 @@ mod page_tests {
 }
 
 pub fn category_for(name: &str) -> &'static str {
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    // Without a dot there is no ending: a page at /zip or /music/mp3 isn't a file.
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "zip" | "rar" | "7z" | "gz" | "xz" | "tgz" | "bz2" | "tar" | "zst" | "iso" => "Compressed",
         "exe" | "msi" | "msix" | "appx" | "apk" | "dmg" | "pkg" | "deb" | "rpm" | "bat" => "Programs",
@@ -598,6 +599,15 @@ mod tests {
         for odd in ["100%\u{d85}", "%a\u{e9}", "%", "%4", "%zz"] {
             assert_eq!(percent_decode(odd), odd);
         }
+    }
+
+    #[test]
+    fn only_a_real_ending_makes_a_file_type() {
+        for word in ["bat", "zip", "mp3", "pdf", ""] {
+            assert_eq!(category_for(word), "General", "{word}");
+        }
+        assert_eq!(category_for("setup.EXE"), "Programs");
+        assert_eq!(category_for("a.tar.gz"), "Compressed");
     }
 
     /// The window can start downloads and open files, so nothing a site sends
