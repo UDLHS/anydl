@@ -24,9 +24,15 @@ The engine, the app and the extension always have the same version. A test fails
    ```
 
 6. Install it over the previous version. Check that the download list is still there, that the extension's popup shows **Connected** and the new version, and that a file and a video download.
-7. Open a pull request, wait for the checks and merge it.
-8. Create the release from `main` with the tag `v0.2.0`. Attach the installer and put its SHA-256 in the notes. Mark it as the latest release, because the download link in the README points there.
-9. Download the installer from the release page and compare its SHA-256 with your build.
+7. Sign it for the automatic updates. This writes `latest.json` next to the installer. The key isn't in the repository:
+
+   ```powershell
+   node app/sign-update.cjs PATH\anydl_0.2.0_x64-setup.exe PATH\anydl-updates.key
+   ```
+
+8. Open a pull request, wait for the checks and merge it.
+9. Create the release from `main` with the tag `v0.2.0`. Attach the installer and `latest.json`, and put its SHA-256 in the notes. Mark it as the latest release, because the download link in the README points there. So do the updates: **a latest release without `latest.json` stops them for everybody.**
+10. Download the installer from the release page and compare its SHA-256 with your build.
 
 ## Library updates
 
@@ -39,3 +45,5 @@ It doesn't propose larger jumps, such as reqwest 0.12 to 0.13, because those can
 Follow [Making a release](../../mobile/README.md#making-a-release). Tags look like `mobile-v0.2.0`, and the release must **not** be marked as latest.
 
 The signing key isn't in the repository. Android accepts an update only if it is signed with the same key, so only its owner can make a release. Never commit the key or its password.
+
+The same is true for the key of the Windows updates. If it is lost, installed copies can't update themselves any more.

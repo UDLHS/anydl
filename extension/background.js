@@ -104,7 +104,11 @@ async function cookiesFor(...urls) {
 }
 
 /** Send a link to anydl. Returns {ok} or {error}. */
-async function send({ url, pageUrl, referer, title, filename, size, kind, tabId, frame = 0, video }) {
+async function send(link) {
+  active++; // no reload meanwhile
+  try { return await hand(link); } finally { active--; }
+}
+async function hand({ url, pageUrl, referer, title, filename, size, kind, tabId, frame = 0, video }) {
   const media = tabId != null ? await mediaIn(tabId, frame) : [];
   const body = {
     url, pageUrl, referer: referer || pageUrl, title, filename, size, kind, video, version,
@@ -200,6 +204,9 @@ async function checkUpdate() {
   } catch { /* offline or not paired */ }
 }
 chrome.runtime.onStartup.addListener(checkUpdate);
+// anydl updates itself, also while the browser is open. Chrome starts this
+// script again and again, so look then, but not while it was started for work.
+setTimeout(checkUpdate, 10000);
 
 // Chrome holds filename determination for a limited time. Release it on
 // refusal, a bad receipt, slow startup, or a failed desktop connection.

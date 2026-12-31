@@ -46,5 +46,13 @@
         "installerIcon": "icons/icon.ico"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZEQzJDRTdFNkI1MEI2NEEKUldSS3RsQnJmczdDL2RSOGdZa0lGZWxoSk9rNUtRbTFBdzdLekdGOTZyNlRWR1NzWnRWWDhKR0oK",
+      "endpoints": ["https://github.com/UDLHS/anydl/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "quiet" }
+    }
   }
 }

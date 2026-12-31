@@ -33,6 +33,11 @@ object Settings {
     var askedToNotify by Kept("asked_to_notify", false, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
     /** When yt-dlp was last checked for updates. */
     var checked by Kept("checked", 0L, SharedPreferences::getLong, SharedPreferences.Editor::putLong)
+    var selfUpdate by Kept("self_update", true, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
+    /** When a newer anydl was last looked for. */
+    var checkedSelf by Kept("checked_self", 0L, SharedPreferences::getLong, SharedPreferences.Editor::putLong)
+    /** Android asked the user although anydl may install its updates. */
+    var asksToUpdate by Kept("asks_to_update", false, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
     /** The copied link that was used or dismissed, by the time it was copied. */
     var seenCopy by Kept("seen_copy", 0L, SharedPreferences::getLong, SharedPreferences.Editor::putLong)
 

@@ -45,7 +45,8 @@ anydl sends cookies only to the sites they belong to. yt-dlp and gallery-dl can 
 ## Who anydl for Windows connects to
 
 - **The sites you download from.** They see your IP address, as they do with a browser. For a large file anydl may also ask the site for its list of mirrors and use them.
-- **GitHub,** when you install the media tools, and once a day after that so yt-dlp can check for a newer version of itself. If you don't install yt-dlp, there is no daily check.
+- **GitHub,** when you install the media tools, and once a day after that so yt-dlp can check for a newer version of itself. If you don't install yt-dlp, there is no daily check for it.
+- **GitHub, for new versions of anydl,** when it starts and once a day. GitHub sees your IP address, and nothing about your downloads is sent. To stop this, untick **Keep anydl up to date by itself** in Options.
 - **Other people, when you use torrents.** Everyone sharing the same torrent, the trackers and the public torrent network (DHT) can see your IP address and which torrent you are downloading. anydl uploads parts of the files while it downloads, and stops when the download is complete.
 
 The window is drawn by Microsoft Edge WebView2, which is part of Windows and follows Microsoft's own privacy settings.
@@ -66,7 +67,7 @@ Everything except your downloads is in the app's own storage, which Android keep
 | Server names and the connection count that worked best | Same |
 | Settings, and the addresses of the sites you signed in to | Change them in Settings, or sign out |
 | Cookies and other data of web pages opened in anydl, kept by Android's web view | Signing out removes that site's cookies. Signing out of the last site removes all cookies. If you never signed in, clear the app's storage |
-| Newer versions of yt-dlp | Uninstall, or clear the app's storage |
+| Newer versions of yt-dlp, and a new version of anydl until it is installed | Uninstall, or clear the app's storage |
 
 ### Sign-ins
 
@@ -81,6 +82,7 @@ When you open anydl, it can offer to download a link you copied. On Android 12 a
 - **The sites you download from,** including the servers that hold their videos and preview pictures. They see your IP address, as they do with a browser. For a large file anydl may also ask the site for its list of mirrors and use them.
 - **Whatever a web page loads.** If yt-dlp finds nothing on a page, anydl opens the page out of sight for up to 25 seconds, without sound, to see which video it plays. The page then works as in a browser: it can load ads and trackers and set cookies. The same is true for pages you open in anydl's own browser.
 - **PyPI** (`pypi.org` and `files.pythonhosted.org`), where yt-dlp is published. anydl looks for a newer version at most once a day, when a site fails in a way that suggests yt-dlp is too old, and when you tap **Check**. With **Only on Wi-Fi** on, it does the first two only on Wi-Fi.
+- **GitHub,** once a day when you open anydl, to look for a new version of the app. GitHub sees your IP address, and nothing about your downloads is sent. To stop this, turn off **Keep anydl up to date** in Settings.
 - **Other people, when you use torrents.** It is the same as on Windows: everyone sharing the torrent, the trackers and the DHT network can see your IP address and which torrent you are downloading, and anydl uploads parts while it downloads. The app never asks your router to open a port.
 
 Web pages are drawn by Android System WebView, which is made by Google and part of Android.
@@ -90,6 +92,7 @@ Web pages are drawn by Android System WebView, which is made by Google and part 
 - **Notifications:** shows progress, and tells you when a download is done.
 - **Run without battery limits:** only if you allow **Never stop downloads** in Settings.
 - **Network state:** to know whether you are on Wi-Fi.
+- **Install apps:** only for anydl's own updates, and only if you allow it.
 
 It doesn't ask for your location, contacts, camera, microphone, or access to your other files.
 

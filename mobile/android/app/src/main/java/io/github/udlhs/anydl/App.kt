@@ -21,6 +21,7 @@ class App : PyApplication() {
         Settings.load(this)
         engineError = Engine.start(this, filesDir.path, File(downloads, "anydl").path, work.path)
         Updates.folder = File(filesDir, "yt-dlp").path
+        AppUpdate.start(this)
         Pictures.folder = File(filesDir, "thumbs").apply { mkdirs() }
         if (engineError.isEmpty()) {
             Settings.tellEngine()

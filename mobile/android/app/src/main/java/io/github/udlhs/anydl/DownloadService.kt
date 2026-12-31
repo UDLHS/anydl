@@ -93,7 +93,7 @@ class DownloadService : Service() {
                 rest()
             }
             // Does nothing if a new download asked for the service meanwhile.
-            if (busy.isEmpty() && stopSelfResult(start)) return
+            if (busy.isEmpty() && stopSelfResult(start)) return AppUpdate.quietly()
             if (busy.isNotEmpty()) notes.notify(NOTE, progress(busy))
             // One stays ready, so the next starts at once. More would expire.
             if (finder?.isAlive != true && busy.count { it.state == "active" } <= Settings.atOnce) {

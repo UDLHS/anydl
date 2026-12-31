@@ -106,6 +106,10 @@ pub fn start(app: AppHandle, r: GrabReq) -> Result<(), String> {
 }
 
 /// Stop reading pages; the files found so far are still shown.
+pub fn busy() -> bool {
+    running().lock().unwrap().is_some()
+}
+
 pub fn stop() {
     if let Some(p) = running().lock().unwrap().as_ref() {
         p.stop.store(true, SeqCst);

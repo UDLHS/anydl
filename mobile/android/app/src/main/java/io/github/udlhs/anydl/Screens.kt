@@ -74,6 +74,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.unit.sp
 import java.util.Calendar
 
@@ -211,6 +212,7 @@ fun DownloadsScreen(copied: Boolean, useCopied: () -> Unit, dropCopied: () -> Un
                 IconButton(Icons.settings, "Settings", press = settings)
             }
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 170.dp)) {
+                item("update") { NewVersion() }
                 if (copied) item("copied") { Copied(useCopied, dropCopied) }
                 if (jobs != null && jobs.isEmpty()) item("empty") { Empty() }
                 if (running.isNotEmpty()) {
@@ -232,6 +234,33 @@ fun DownloadsScreen(copied: Boolean, useCopied: () -> Unit, dropCopied: () -> Un
     }
     val job = jobs?.find { it.id == open }
     if (job != null) JobSheet(job) { open = null }
+}
+
+/** Only when anydl can't update itself without the user. */
+@Composable
+private fun NewVersion() {
+    val c = Look.colours
+    val context = LocalContext.current
+    var later by rememberSaveable { mutableStateOf(false) }
+    val new = AppUpdate.found
+    // The answer can change in the phone's settings.
+    var alone by remember { mutableStateOf(true) }
+    LifecycleResumeEffect(new) {
+        alone = AppUpdate.alone
+        onPauseOrDispose {}
+    }
+    if (new == null || later || alone && (AppUpdate.ready || Connection.wifi)) return
+    Row(
+        Modifier.padding(top = 4.dp, bottom = 6.dp).fillMaxWidth().background(c.tint, Look.card).padding(start = 14.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Line("anydl ${new.version} is here")
+            Note(if (AppUpdate.percent >= 0) "Getting it, ${AppUpdate.percent}%" else if (AppUpdate.ready) "Ready to install" else "${bytes(new.size)} to download")
+        }
+        Pill("Update") { AppUpdate.update(context) }
+        IconButton(Icons.close, "Later") { later = true }
+    }
 }
 
 @Composable

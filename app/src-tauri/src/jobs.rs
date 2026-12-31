@@ -120,6 +120,8 @@ pub struct Settings {
     pub default_quality: u32,
     /// Start in the tray when Windows starts (installed copy only).
     pub start_with_windows: bool,
+    /// Install new versions of anydl by itself.
+    pub auto_update: bool,
     /// Torrents: ask the router to open our port (UPnP).
     pub upnp: bool,
     /// The user has answered the first-run questions. On a new installation,
@@ -141,6 +143,7 @@ impl Default for Settings {
             dark: false,
             default_quality: 1080,
             start_with_windows: false,
+            auto_update: true,
             upnp: false,
             setup_done: false,
         }
@@ -232,6 +235,11 @@ impl Manager {
     /// A video or image download (yt-dlp, gallery-dl) is running.
     pub fn media_running(&self) -> bool {
         self.jobs.lock().unwrap().iter().any(|j| j.status == Status::Running && matches!(j.kind, Kind::Media | Kind::Images))
+    }
+
+    /// Anything is downloading, or about to.
+    pub fn busy(&self) -> bool {
+        self.jobs.lock().unwrap().iter().any(|j| matches!(j.status, Status::Running | Status::Queued))
     }
 
     pub fn new(app: AppHandle, data_dir: PathBuf) -> Result<Arc<Manager>> {

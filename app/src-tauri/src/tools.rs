@@ -94,6 +94,10 @@ async fn run(m: &Manager, app: &AppHandle, ids: &[String], live: &Arc<engine::Li
     Ok(())
 }
 
+pub fn busy() -> bool {
+    running().lock().unwrap().is_some()
+}
+
 pub fn cancel() {
     if let Some(l) = &*running().lock().unwrap() {
         l.cancel.store(true, SeqCst);

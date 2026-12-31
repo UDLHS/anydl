@@ -1,6 +1,6 @@
 [package]
 name = "anydl-app"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2021"
 description = "anydl desktop download manager"
 license = "MIT"
@@ -16,6 +16,7 @@ anydl = { path = "../../engine" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process", "fs"] }
 futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
