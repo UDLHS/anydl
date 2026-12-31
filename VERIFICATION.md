@@ -122,6 +122,13 @@ On a phone (TECNO POVA 5, Android 14), the copy offered 0.1.4, opened Android's 
 
 A separate copy of the app was driven through its real window. A YouTube video was opened as the extension does it, and **Start Download** was clicked 8 seconds later: the first bytes came after 1.3 s, and the 1.6 MB video was saved after 2.9 s. Before, yt-dlp's 7 to 12 seconds began only then. The Download complete window appeared, also with anydl in the tray, on top and without taking the focus. A second download was added to it, and turning it off and on again worked. Not checked: waiting for a full-screen program, and a video whose link was pasted.
 
+### The banner for new versions (0.1.14, mobile 0.1.5)
+
+The installed 0.1.12 on a PC was updated to 0.1.13 through the public GitHub release, after **Check now** in Options.
+
+- **PC:** a test copy that took itself for 0.1.12 found the public 0.1.13 and showed the banner. **Update now** during a download waited for it, and **Later** hid the banner. Not checked: installing from the banner. It calls the same function as before.
+- **Phone (Android 14, a test copy with a pretend release):** the card came back after anydl was ended. **Update now** opened Android's permission page once, then downloaded and installed the version. During a download it waited for the end. The notification opened anydl again. Google Play Protect wanted to scan the version it had never seen, which took two taps. It didn't ask for the same file again.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

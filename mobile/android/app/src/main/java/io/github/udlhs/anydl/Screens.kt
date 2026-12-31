@@ -74,7 +74,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.unit.sp
 import java.util.Calendar
 
@@ -236,30 +235,39 @@ fun DownloadsScreen(copied: Boolean, useCopied: () -> Unit, dropCopied: () -> Un
     if (job != null) JobSheet(job) { open = null }
 }
 
-/** Only when anydl can't update itself without the user. */
+/** A new version of anydl. */
 @Composable
 private fun NewVersion() {
     val c = Look.colours
     val context = LocalContext.current
-    var later by rememberSaveable { mutableStateOf(false) }
     val new = AppUpdate.found
-    // The answer can change in the phone's settings.
-    var alone by remember { mutableStateOf(true) }
-    LifecycleResumeEffect(new) {
-        alone = AppUpdate.alone
-        onPauseOrDispose {}
-    }
-    if (new == null || later || alone && (AppUpdate.ready || Connection.wifi)) return
-    Row(
-        Modifier.padding(top = 4.dp, bottom = 6.dp).fillMaxWidth().background(c.tint, Look.card).padding(start = 14.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-            Line("anydl ${new.version} is here")
-            Note(if (AppUpdate.percent >= 0) "Getting it, ${AppUpdate.percent}%" else if (AppUpdate.ready) "Ready to install" else "${bytes(new.size)} to download")
+    var later by rememberSaveable(new?.version) { mutableStateOf(false) }
+    if (new == null || later) return
+    val going = AppUpdate.installing || AppUpdate.wanted
+    Column(Modifier.padding(top = 4.dp, bottom = 6.dp).fillMaxWidth().background(c.tint, Look.card).padding(start = 14.dp, top = 10.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Line("anydl ${new.version} is here")
+                Note(
+                    when {
+                        AppUpdate.installing -> "Installing. anydl closes, and a notification opens it again"
+                        AppUpdate.percent >= 0 -> "Getting it, ${AppUpdate.percent}%"
+                        AppUpdate.wanted -> "It installs when your downloads are finished"
+                        AppUpdate.ready -> "Ready. Your downloads and settings stay"
+                        else -> "${bytes(new.size)} to download"
+                    },
+                    lines = 2,
+                )
+            }
+            IconButton(Icons.close, "Later") { later = true }
         }
-        Pill("Update") { AppUpdate.update(context) }
-        IconButton(Icons.close, "Later") { later = true }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!going) Pill("Update now") { AppUpdate.update(context) }
+            Box(
+                Modifier.clip(CircleShape).clickable(role = Role.Button) { AppUpdate.news(context) }.defaultMinSize(minHeight = 44.dp).padding(horizontal = if (going) 0.dp else 16.dp),
+                Alignment.Center,
+            ) { Text("What's new", color = c.accent, style = Look.strong) }
+        }
     }
 }
 

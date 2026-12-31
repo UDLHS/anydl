@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.14 (2027-01-01)
+
+- **A banner tells you about a new version,** in the window and in the phone app, with **Update now**, **What's new** and **Later**. If you do nothing, anydl still updates itself when it isn't in use.
+- **Android: Update now does the rest.** One tap downloads the new version and installs it as soon as no download is running.
+
 ## 0.1.13 (2026-12-31)
 
 - **A window tells you when a download is complete,** also while anydl is closed to the tray. It has buttons to open the file or its folder. Turn it off with **Don't show this again**, or in Options.

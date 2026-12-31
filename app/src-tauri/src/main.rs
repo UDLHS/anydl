@@ -427,6 +427,11 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<appupdate::View, Stri
     Ok(appupdate::view(&app))
 }
 
+#[tauri::command]
+fn update_notes(app: tauri::AppHandle) {
+    appupdate::open_notes(&app)
+}
+
 /// True if anydl waits for downloads to finish first.
 #[tauri::command]
 fn install_app_update(app: tauri::AppHandle, m: M) -> bool {
@@ -620,6 +625,7 @@ fn main() {
             app_update_status,
             check_app_update,
             install_app_update,
+            update_notes,
             open_default_apps,
             quit
         ])

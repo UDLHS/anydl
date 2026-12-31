@@ -32,6 +32,8 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 pub struct View {
     current: String,
     ready: Option<String>,
+    /// The user wants it, and it waits for downloads.
+    waiting: bool,
     checked: bool,
     error: Option<String>,
     /// This start is the first one of a new version.
@@ -43,6 +45,7 @@ pub fn view(app: &AppHandle) -> View {
     View {
         current: app.package_info().version.to_string(),
         ready: s.ready.as_ref().map(|(u, _)| u.version.clone()),
+        waiting: s.wanted && s.ready.is_some(),
         checked: s.checked > 0,
         error: s.error.clone(),
         updated: s.updated,
@@ -155,6 +158,13 @@ pub fn install_soon(app: &AppHandle, m: &Manager) -> bool {
         return false;
     }
     true
+}
+
+/// What is new in the version that is ready, or else in this one.
+pub fn open_notes(app: &AppHandle) {
+    let v = view(app);
+    let page = format!("https://github.com/UDLHS/anydl/releases/tag/v{}", v.ready.unwrap_or(v.current));
+    let _ = std::process::Command::new("explorer.exe").arg(page).spawn();
 }
 
 /// anydl is closing for good, a good moment to replace it.

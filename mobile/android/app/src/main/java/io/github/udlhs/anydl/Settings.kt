@@ -36,8 +36,12 @@ object Settings {
     var selfUpdate by Kept("self_update", true, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
     /** When a newer anydl was last looked for. */
     var checkedSelf by Kept("checked_self", 0L, SharedPreferences::getLong, SharedPreferences.Editor::putLong)
+    /** The newest version found, empty when it is this one. */
+    var newestSelf by Kept("newest_self", "", { key, normal -> getString(key, normal)!! }, SharedPreferences.Editor::putString)
     /** Android asked the user although anydl may install its updates. */
     var asksToUpdate by Kept("asks_to_update", false, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
+    /** The user pressed Update now, so tell them when it is done. */
+    var tellUpdated by Kept("tell_updated", false, SharedPreferences::getBoolean, SharedPreferences.Editor::putBoolean)
     /** The copied link that was used or dismissed, by the time it was copied. */
     var seenCopy by Kept("seen_copy", 0L, SharedPreferences::getLong, SharedPreferences.Editor::putLong)
 

@@ -37,6 +37,13 @@ input,select{user-select:text}
 .paste:focus-within{border-color:var(--accent)}
 .paste input{flex:1;border:0;outline:0;background:none;min-width:0}
 .paste button{border:0;background:var(--accent);color:#fff;border-radius:4px;height:26px;padding:0 10px;cursor:pointer}
+/* a new version */
+#news{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--sel);border-bottom:1px solid var(--sel-line);flex:none}
+#news[hidden]{display:none}
+#news svg{width:28px;height:28px;flex:none}
+#news div{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+#news .link{border:0;background:none;color:var(--accent-2);cursor:pointer;text-decoration:underline;white-space:nowrap}
+.dark #news .link{color:#8fc1ff}
 /* body */
 .main{flex:1;display:flex;min-height:0}
 .side{width:210px;background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:6px 0;flex:none}
