@@ -8,7 +8,7 @@ You need 64-bit Windows 10 or 11. anydl installs for your Windows account only a
 2. Check the file. The installer isn't code-signed yet, so compare its SHA-256 with the one on the release page:
 
    ```powershell
-   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.11_x64-setup.exe"
+   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.12_x64-setup.exe"
    ```
 
 3. Run it. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.
@@ -48,7 +48,9 @@ The first time you open a video or gallery link, anydl lists the programs it nee
 
 ## Update
 
-Download the new installer and run it over the old version. Your downloads, settings and pairing stay. Then check the extension, as described in [After an update](browser-extension.md#after-an-update).
+From 0.1.12 on, anydl updates itself while its window is closed and nothing downloads, or when you exit it. To do it at once, click **Update to…** at the bottom of the window, or **Check now** in Options.
+
+From an older version, or if you turned this off: download the new installer and run it over the old version. Your downloads, settings and pairing stay. Then check the extension, as described in [After an update](browser-extension.md#after-an-update).
 
 ## Uninstall
 

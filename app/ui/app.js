@@ -683,10 +683,36 @@ function openOptions(){
   const s = settings;
   $('#oDir').value = s.download_dir; $('#oCat').checked = s.category_folders; $('#oPar').value = s.max_parallel; $('#oConns').value = s.max_conns;
   $('#oLimit').value = s.speed_limit_kb; $('#oQual').value = s.default_quality || 0; $('#oClip').checked = s.clipboard_watch; $('#oTray').checked = s.close_to_tray; $('#oDark').checked = s.dark; $('#oBoot').checked = s.start_with_windows !== false;
-  $('#oUpnp').checked = !!s.upnp;
-  showMagnet(); showYtdlp(); toolsSummary();
+  $('#oUpnp').checked = !!s.upnp; $('#oAuto').checked = s.auto_update !== false;
+  showMagnet(); showYtdlp(); showApp(); toolsSummary();
   show('#dOpts');
 }
+// anydl itself: a new version installs while the window is closed, or on Exit.
+function appText(s){
+  return `Version ${s.current}` + (s.ready ? ` · ${s.ready} is ready` : s.error ? ` · ${s.error}` : s.checked ? ' · up to date' : '');
+}
+async function showApp(checking){
+  const s = await call(checking ? 'check_app_update' : 'app_update_status').catch(()=>null);
+  if(!s) return;
+  $('#oApp').textContent = appText(s);
+  $('#oAppNow').textContent = s.ready ? 'Update now' : 'Check now';
+  $('#appUpdate').hidden = !s.ready;
+  $('#appUpdate').textContent = `Update to ${s.ready}`;
+  return s;
+}
+async function installApp(){
+  if(await call('install_app_update').catch(()=>false)) toast('anydl will update soon', 'It waits until your downloads are finished.');
+  else setTimeout(showApp, 1500);
+}
+$('#appUpdate').onclick = installApp;
+$('#oAppNow').onclick = async()=>{
+  const b = $('#oAppNow');
+  if(b.textContent==='Update now'){ hide('#dOpts'); return installApp(); }
+  b.disabled = true; $('#oApp').textContent = 'Looking for a newer anydl…';
+  await showApp(true); b.disabled = false;
+};
+on('app-update-ready', ()=>showApp());
+showApp().then(s=>{ if(s?.updated) toast('anydl was updated', `You now have version ${s.current}.`, 'ok'); });
 // yt-dlp keeps itself current: daily, and when a site breaks.
 function ytdlpText(s){
   const ago = t => { const d = Math.floor((Date.now()/1000 - t)/86400); return d<=0 ? 'today' : d===1 ? 'yesterday' : d+' days ago'; };
@@ -716,7 +742,7 @@ $('#oMagnetSet').onclick = ()=>{ call('open_default_apps'); toast('Windows Setti
 $('#oBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=>null); if(d) $('#oDir').value = d; };
 $('#oSave').onclick = async()=>{
   settings = { ...settings, download_dir: $('#oDir').value, category_folders: $('#oCat').checked, max_parallel: +$('#oPar').value, max_conns: +$('#oConns').value,
-    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked, upnp: $('#oUpnp').checked };
+    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked, upnp: $('#oUpnp').checked, auto_update: $('#oAuto').checked };
   try {await call('save_settings', { s: settings })} catch(e){settings=await call('get_settings');return saveError(e)} applyTheme(); hide('#dOpts');
 };
 
@@ -814,6 +840,7 @@ function mock(cmd, a){
       return Promise.resolve(structuredClone(M.jobs));
     case 'get_settings': return Promise.resolve({...M.settings});
     case 'save_settings': M.settings = a.s; return Promise.resolve();
+    case 'app_update_status': case 'check_app_update': return Promise.resolve({current:'0.2.0',ready:window.__newApp||null,checked:true,error:null,updated:false});
     case 'tools_status': return Promise.resolve({tools:[['yt-dlp','yt-dlp','finds the video and audio on a page','GPL-3.0-or-later (packaged program)',23676803],['ffmpeg','FFmpeg','joins video with sound and makes MP3s','LGPL-3.0-or-later',82792900],['deno','Deno','runs the scripts YouTube needs','MIT',44360302],['gallery-dl','gallery-dl','finds the pictures in image galleries','GPL-2.0',23444015]].map(([id,name,purpose,license,size])=>({id,name,version:'1.0',purpose,license,size,installed:(window.__have||[]).includes(id)}))});
     case 'install_tools': return new Promise((ok,no)=>setTimeout(()=>{ if(window.__failInstall) return no('no internet'); window.__have=[...(window.__have||[]),...a.ids]; ok(); },800));
     case 'dir_for': return Promise.resolve(M.settings.download_dir + (a.category&&a.category!=='General'?'\\'+a.category:''));

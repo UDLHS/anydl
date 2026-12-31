@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.12 (2026-12-31)
+
+- **anydl updates itself.** It gets a new version in the background and installs it while its window is closed and nothing downloads, or when you exit it. To update at once, click **Update to…** at the bottom of the window. Every update is checked against the project's signature. You can turn this off in Options. This is the last version you have to download by hand.
+- **Android: anydl updates itself too,** on Wi-Fi. Allow it once; from Android 12 on, later versions then install while anydl isn't on screen.
+- The browser extension reloads itself after an update, without waiting for a download.
+
 ## 0.1.11 (2026-12-30)
 
 Security fixes. Please update. (0.1.10 was withdrawn before anyone downloaded it.)

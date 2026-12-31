@@ -108,6 +108,14 @@ The Mix link that had failed was opened in a separate copy of the PC app: 25 vid
 
 The release builds of 0.1.10 and Android 0.1.2, which were withdrawn because of the Mix links, had been installed over the previous versions. On the PC, the list of 43 downloads and the settings stayed. The extension reloaded itself after the first download in Chrome, and the next one opened in anydl. On the phone, the list stayed, and a video titled just `mp3` was saved as `mp3.mp4`. Not checked: a page that fakes clicks in a real browser (a test with a pretend browser covers it), and opening a `.torrent` file on the PC.
 
+### Automatic updates (0.1.12, Android 0.1.4)
+
+Checked with copies of a lower version that looked for updates on a local server.
+
+On the PC, the copy ran in the tray, found the signed 0.1.12 45 seconds after it started, installed it and started again in the tray. All 43 downloads stayed, and the extension's folder had the new version. Not checked for real: the **Update to…** button, updating on exit, and a wrong signature.
+
+On a phone (TECNO POVA 5, Android 14), the copy offered 0.1.4, opened Android's permission page, and installed the update after it was allowed. In a second test with the permission there, it downloaded the update when opened, and installed it a few seconds after leaving the app, with no tap. The list stayed both times. That copy didn't look at the kind of network, so waiting for Wi-Fi is not checked, and neither are Android 11 and other phones.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

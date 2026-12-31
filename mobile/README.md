@@ -9,7 +9,7 @@ The mobile version of anydl: share a link from any app, pick a quality, and it d
 1. On the phone, download `anydl-mobile-….apk` from the [mobile releases](https://github.com/UDLHS/anydl/releases?q=mobile). It needs Android 11 or newer and a 64-bit ARM processor, which nearly every phone since 2018 has.
 2. Open it. Android asks once whether your browser may install apps.
 
-Updates aren't automatic: get the newer APK and open it. Your list and settings stay.
+From 0.1.4 on, anydl [updates itself](#updating-anydl). From an older version, get the newer APK and open it. Your list and settings stay.
 
 The research behind it is in [mobile-research.md](../docs/development/mobile-research.md).
 
@@ -132,6 +132,13 @@ yt-dlp knows many sites, but not all. When it finds nothing on a page:
 - A site can limit an account that is used with download tools.
 - `res/xml/network.xml` allows plain http. Without it, rustls-platform-verifier's own file forbids it for the web view.
 
+### Updating anydl
+
+- Once a day, when anydl is opened, it reads the list of releases on GitHub and takes the newest `mobile-v…` one. The APK is downloaded only on Wi-Fi, unless the user taps **Update**.
+- The APK must have the SHA-256 that GitHub gives, and Android refuses one that isn't signed with our key.
+- The user allows it once, in Android's "Install unknown apps". From Android 12 on, updates then need no tap. They wait until anydl isn't on screen and nothing downloads, because Android ends the app when it replaces it.
+- To test it, build with `-Panydl.releases=http://127.0.0.1:PORT/releases` and a lower version, and serve GitHub's JSON from the PC.
+
 ### Updating yt-dlp
 
 - Once a day, anydl asks PyPI for the newest release. That costs about 1 kB on most days, and 3 MB when there is one. With "Only on Wi-Fi" on, it waits for Wi-Fi.
@@ -184,6 +191,7 @@ Kotlin, in [`android/app/src/main/java/io/github/udlhs/anydl/`](android/app/src/
 | `PlayerActivity.kt`, `PlayerService.kt` | The player |
 | `Files.kt`, `Pictures.kt` | Opening and sharing files, and small pictures |
 | `Updates.kt` | Keeps yt-dlp new |
+| `AppUpdate.kt` | Keeps anydl itself new |
 | `Settings.kt`, `LicencesActivity.kt` | The saved choices, and the licences page |
 
 Python, in [`android/app/src/main/python/`](android/app/src/main/python/): `lookup.py` finds the qualities of a video, and `updates.py` updates yt-dlp.
@@ -239,7 +247,7 @@ python -m unittest discover mobile/android/tests
    ```
 
 4. Install it over the last release on a phone and try a download.
-5. Tag it `mobile-v…` and publish the APK with its SHA-256. Use `gh release create --latest=false`: the desktop download link points to the latest release.
+5. Tag it `mobile-v…` and publish the APK with its SHA-256. Installed copies find it within a day. Use `gh release create --latest=false`: the desktop download link points to the latest release.
 
 ## Testing on a phone
 

@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         shown = true
         App.visible = true
         Updates.daily()
+        AppUpdate.shown(this)
     }
 
     /** Changing the theme starts this screen again. */
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
         shown = false
         App.visible = false
         super.onStop()
+        AppUpdate.quietly()
     }
 
     /** Android shows the clipboard only to the app that has the focus. */

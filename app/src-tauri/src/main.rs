@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! anydl desktop app: a desktop window over the anydl engine.
 
+mod appupdate;
 mod assoc;
 mod bridge;
 mod grab;
@@ -404,6 +405,23 @@ async fn update_ytdlp(app: tauri::AppHandle, m: M<'_>) -> Result<updater::State,
 }
 
 #[tauri::command]
+fn app_update_status(app: tauri::AppHandle) -> appupdate::View {
+    appupdate::view(&app)
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<appupdate::View, String> {
+    appupdate::check(&app).await;
+    Ok(appupdate::view(&app))
+}
+
+/// True if anydl waits for downloads to finish first.
+#[tauri::command]
+fn install_app_update(app: tauri::AppHandle, m: M) -> bool {
+    appupdate::install_soon(&app, &m)
+}
+
+#[tauri::command]
 fn grab_start(app: tauri::AppHandle, req: grab::GrabReq) -> Result<(), String> {
     grab::start(app, req)
 }
@@ -423,11 +441,12 @@ fn open_default_apps() {
     assoc::open_default_apps()
 }
 
+static LINK_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The magnet link or .torrent file Windows started us with (once).
 #[tauri::command]
 fn startup_link() -> Option<String> {
-    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if LINK_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return None;
     }
     assoc::link_in(&std::env::args().collect::<Vec<_>>())
@@ -441,6 +460,7 @@ fn quit(app: tauri::AppHandle, m: M) {
         eprintln!("Queue save failed: {e}");
         return;
     }
+    appupdate::on_exit(&app, &m);
     app.exit(0);
 }
 
@@ -469,17 +489,23 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("anydl-data"));
             // Opening a .torrent starts anydl in that file's folder, often Downloads.
             // Programs look for files of theirs in the current folder, so leave it.
             let _ = std::fs::create_dir_all(&data_dir).and_then(|_| std::env::set_current_dir(&data_dir));
             bridge::clean_old_cookies(&data_dir);
+            let restarted = appupdate::restarted(&data_dir, &app.package_info().version.to_string());
+            if restarted.is_some() {
+                LINK_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             let mgr = Manager::new(app.handle().clone(), data_dir)?;
             app.manage(mgr.clone());
             tauri::async_runtime::spawn(mgr.clone().run());
             tauri::async_runtime::spawn(bridge::serve(app.handle().clone(), mgr.clone()));
             tauri::async_runtime::spawn(updater::run(mgr.clone(), app.handle().clone()));
+            tauri::async_runtime::spawn(appupdate::run(mgr.clone(), app.handle().clone()));
             bridge::watch_clipboard(app.handle().clone(), mgr.clone());
             let autostart = mgr.settings().start_with_windows;
             std::thread::spawn(move || {
@@ -487,7 +513,7 @@ fn main() {
                 assoc::set_autostart(autostart);
             });
             // Started by Windows at sign-in: stay in the tray.
-            if !std::env::args().any(|a| a == "--tray") {
+            if restarted.unwrap_or_else(|| !std::env::args().any(|a| a == "--tray")) {
                 bridge::show_main(app.handle());
             }
 
@@ -512,6 +538,7 @@ fn main() {
                             eprintln!("Queue save failed: {e}");
                             return;
                         }
+                        appupdate::on_exit(app, &m2);
                         app.exit(0)
                     }
                     _ => {}
@@ -568,6 +595,9 @@ fn main() {
             grab_start,
             grab_stop,
             update_ytdlp,
+            app_update_status,
+            check_app_update,
+            install_app_update,
             open_default_apps,
             quit
         ])

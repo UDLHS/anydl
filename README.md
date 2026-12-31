@@ -28,7 +28,7 @@ A free, open-source download manager for Windows and Android. It downloads files
 2. The installer isn't code-signed yet, so check it. Run this in PowerShell with your file's name, and compare the result with the SHA-256 on the release page:
 
    ```powershell
-   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.11_x64-setup.exe"
+   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.12_x64-setup.exe"
    ```
 
 3. Run the installer. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.
@@ -100,7 +100,9 @@ The folder, speed limit and number of downloads at once are in **Options**.
 
 ### 6. Update
 
-Run the new installer over the old version. Your list, settings and pairing stay. If the extension's popup then says **Update needed**, open `chrome://extensions` and click the reload icon on the anydl card.
+From 0.1.12 on, anydl updates itself. It gets a new version in the background and installs it while its window is closed and nothing downloads, or when you exit it. If you don't want to wait, click **Update to…** at the bottom of the window. You can turn this off in Options.
+
+An older version needs one last update by hand: run the new installer over it. Your list, settings and pairing stay. If the extension's popup then says **Update needed**, open `chrome://extensions` and click the reload icon on the anydl card.
 
 ## Android walkthrough
 
@@ -151,7 +153,9 @@ You can also sign in beforehand under **Settings → Sign-ins**. **Another site*
 
 ### 7. Update
 
-anydl doesn't update itself. Download the newer APK and open it. Your list and settings stay.
+From 0.1.4 on, anydl gets new versions by itself on Wi-Fi. The first time, tap **Update** and allow anydl to install its updates. After that, on Android 12 or newer, they install while anydl isn't on screen. You can turn this off in Settings.
+
+An older version needs one last update by hand: download the newer APK and open it. Your list and settings stay.
 
 The Android app can't do everything yet. See [what's missing](mobile/README.md#the-app).
 

@@ -143,11 +143,16 @@ fun SettingsScreen(back: () -> Unit) {
                         null
                     },
                     { Choice("Video site support", "Updates itself, because sites change", if (Updates.busy) "Checking" else Updates.version.ifEmpty { "Check" }) { Updates.now() } },
+                    { Toggle("Keep anydl up to date", "New versions come by themselves on Wi-Fi", Settings.selfUpdate) { Settings.selfUpdate = it } },
+                    {
+                        val new = AppUpdate.found
+                        val now = if (AppUpdate.checking) "Checking" else if (AppUpdate.percent >= 0) "${AppUpdate.percent}%" else if (new != null) "Update" else "Check"
+                        Choice("Version ${AppUpdate.version}", new?.let { "anydl ${it.version} is here" }, now) { AppUpdate.now(context) }
+                    },
                     { Choice("Licences", "What anydl is made of", "Show") { context.startActivity(Intent(context, LicencesActivity::class.java)) } },
                     { Choice("Clear the finished list", "Your files stay on the phone", "Clear") { clear(context) } },
                 )
-                val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-                Note("anydl $version. Free and open source, MIT licence.", Modifier.padding(start = 4.dp, top = 18.dp), 2)
+                Note("Free and open source, MIT licence.", Modifier.padding(start = 4.dp, top = 18.dp), 2)
             }
         }
         Message(Modifier.align(Alignment.BottomCenter), above = 14)

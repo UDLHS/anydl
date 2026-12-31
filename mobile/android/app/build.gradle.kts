@@ -18,10 +18,13 @@ android {
         applicationId = "io.github.udlhs.anydl"
         minSdk = 30
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         // curl_cffi is published for 64-bit ARM Android only.
         ndk { abiFilters += "arm64-v8a" }
+        // Where anydl looks for its updates. Another address is for testing them.
+        val releases = providers.gradleProperty("anydl.releases").getOrElse("https://api.github.com/repos/UDLHS/anydl/releases?per_page=30")
+        resValue("string", "releases", releases)
     }
     buildFeatures {
         compose = true
