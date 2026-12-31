@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.14 (unreleased)
+## 0.1.14 (2027-01-01)
 
 - **A banner tells you about a new version,** in the window and in the phone app, with **Update now**, **What's new** and **Later**. If you do nothing, anydl still updates itself when it isn't in use.
 - **Android: Update now does the rest.** One tap downloads the new version and installs it as soon as no download is running.
