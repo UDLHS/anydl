@@ -116,6 +116,12 @@ On the PC, the copy ran in the tray, found the signed 0.1.12 45 seconds after it
 
 On a phone (TECNO POVA 5, Android 14), the copy offered 0.1.4, opened Android's permission page, and installed the update after it was allowed. In a second test with the permission there, it downloaded the update when opened, and installed it a few seconds after leaving the app, with no tap. The list stayed both times. That copy didn't look at the kind of network, so waiting for Wi-Fi is not checked, and neither are Android 11 and other phones.
 
+### Faster start of videos, and the Download complete window (0.1.13)
+
+83 engine tests, 25 app tests and 43 Node tests pass. One of them checks that a video is looked up only once for the window and the download.
+
+A separate copy of the app was driven through its real window. A YouTube video was opened as the extension does it, and **Start Download** was clicked 8 seconds later: the first bytes came after 1.3 s, and the 1.6 MB video was saved after 2.9 s. Before, yt-dlp's 7 to 12 seconds began only then. The Download complete window appeared, also with anydl in the tray, on top and without taking the focus. A second download was added to it, and turning it off and on again worked. Not checked: waiting for a full-screen program, and a video whose link was pasted.
+
 ## Remaining validation
 
 - Repeat the browser checks after a browser restart, with several requests at once and with login-required video.

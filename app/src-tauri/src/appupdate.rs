@@ -179,7 +179,7 @@ pub async fn run(m: Arc<Manager>, app: AppHandle) {
         }
         let ready = state().ready.as_ref().map(|(u, _)| u.version.clone());
         if let Some(version) = ready {
-            let quietly = m.settings().auto_update && !window_open(&app) && may_try(&attempt(&m.data_dir), &version, now());
+            let quietly = m.settings().auto_update && !window_open(&app) && !crate::finished::open() && may_try(&attempt(&m.data_dir), &version, now());
             if (state().wanted || quietly) && idle(&m) {
                 install(&app, &m, true);
             }

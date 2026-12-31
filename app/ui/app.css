@@ -159,3 +159,10 @@ select.inp{padding:0 4px}
 #dProg .bd{min-height:0}
 #dProg .bd>*{flex:none}
 #dProg #pResume{white-space:normal}
+/* the "Download complete" window */
+.fin{background:var(--panel);gap:10px;padding-top:16px}
+.fin-top{display:flex;gap:12px;align-items:center;padding:0 16px}.fin-top svg{width:38px;height:38px;flex:none}.fin-top div{min-width:0;display:flex;flex-direction:column;gap:2px}
+.fin-top b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fin-f{display:grid;grid-template-columns:62px 1fr;align-items:center;gap:8px;padding:0 16px;color:var(--muted)}
+.fin-f input{height:28px;padding:0 8px;border:1px solid var(--line);border-radius:5px;background:var(--panel-2);color:var(--text);min-width:0;text-overflow:ellipsis}
+.fin-more{padding:0 16px;height:18px}.fin .btns{margin-top:auto;align-items:center}

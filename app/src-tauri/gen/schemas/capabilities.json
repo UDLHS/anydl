@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"What the anydl window may use","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"What the anydl window may use","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]},"finished":{"identifier":"finished","description":"What the Download complete window may use","local":true,"windows":["finished"],"permissions":["core:event:allow-listen"]}}

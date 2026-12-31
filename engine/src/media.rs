@@ -16,10 +16,13 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
+    sync::OnceCell,
 };
 
 fn exe(name: &str) -> String {
@@ -67,6 +70,34 @@ pub struct Tools {
     ffmpeg_dir: Option<PathBuf>,
     deno: bool,
     path_env: OsString,
+    /// Videos looked up a moment ago, for the downloads that follow.
+    found: Mutex<Vec<Found>>,
+}
+
+/// What yt-dlp says about one video, or will say once it has finished.
+struct Found {
+    key: String,
+    /// What it was asked to pick, if anything.
+    asked: Option<MediaOpts>,
+    at: Instant,
+    answer: Arc<OnceCell<Value>>,
+}
+
+/// The links in an answer stop working after a while, on some sites soon.
+const FRESH: Duration = Duration::from_secs(600);
+
+impl Found {
+    /// Would yt-dlp pick the same for `mo` as it did in `v`?
+    fn fits(&self, mo: &MediaOpts, v: &Value) -> bool {
+        let Some(asked) = &self.asked else { return false };
+        if asked.format() == mo.format() {
+            return true;
+        }
+        // 1080p was asked for and the best there is has 720p: right for 720p too.
+        let height = v["requested_formats"][0]["height"].as_u64().or(v["height"].as_u64());
+        let (Some(height), Some(want), None, None) = (height, mo.quality, &mo.audio, &asked.audio) else { return false };
+        height <= want as u64 && want <= asked.quality.unwrap_or(u32::MAX)
+    }
 }
 
 impl Tools {
@@ -110,6 +141,7 @@ impl Tools {
             ffmpeg_dir,
             deno: deno.is_some(),
             path_env: std::env::join_paths(extra).unwrap_or(path),
+            found: Default::default(),
         })
     }
 
@@ -170,22 +202,79 @@ impl Tools {
         if !self.has("yt-dlp") {
             return Err(NoMedia("yt-dlp isn't installed".into()).into());
         }
-        let out = self
-            .ytdlp(mo)
-            .args(args)
-            .arg("--")
-            .arg(url)
-            .output()
-            .await
-            .context("couldn't run yt-dlp")?;
-        if !out.status.success() {
-            let msg = ytdlp_error(&out.stderr);
-            if says_no_media(&String::from_utf8_lossy(&out.stderr)) {
-                return Err(NoMedia(msg).into());
-            }
-            bail!("{msg}");
+        answer(self.ytdlp(mo).args(args).arg("--").arg(url).output().await)
+    }
+
+    /// Picks other formats from an answer, without asking the site again.
+    async fn pick(&self, mo: &MediaOpts, args: &[&str], v: &Value) -> Result<Value> {
+        let mut c = self.ytdlp(mo);
+        c.args(args).args(["--load-info-json", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().context("couldn't run yt-dlp")?;
+        let mut stdin = child.stdin.take().context("couldn't run yt-dlp")?;
+        let text = serde_json::to_vec(v)?;
+        let write = async move {
+            let _ = stdin.write_all(&text).await;
+        };
+        answer(tokio::join!(write, child.wait_with_output()).1)
+    }
+
+    fn found(&self) -> std::sync::MutexGuard<'_, Vec<Found>> {
+        let mut all = self.found.lock().unwrap();
+        all.retain(|f| f.at.elapsed() < FRESH);
+        all
+    }
+
+    fn remember(&self, key: String, asked: Option<MediaOpts>, answer: Arc<OnceCell<Value>>) {
+        let mut all = self.found();
+        all.retain(|f| f.key != key);
+        if all.len() >= 8 {
+            all.remove(0);
         }
-        serde_json::from_slice(&out.stdout).context("yt-dlp gave unreadable output")
+        all.push(Found { key, asked, at: Instant::now(), answer });
+    }
+
+    /// Looks a video up while the user is still choosing where to save it.
+    /// The download then has the answer, or waits for this one.
+    pub async fn look_ahead(&self, mo: &MediaOpts, url: &str) {
+        let (key, format) = (key(mo, url), mo.format());
+        if self.found().iter().any(|f| f.key == key) {
+            return;
+        }
+        let args = one_video(&format);
+        let cell = Arc::new(OnceCell::new());
+        self.remember(key, Some(mo.clone()), cell.clone());
+        if cell.get_or_try_init(|| self.json(mo, &args, url)).await.is_err() {
+            self.found().retain(|f| !Arc::ptr_eq(&f.answer, &cell));
+        }
+    }
+
+    /// One video with the formats to download, as fast as possible.
+    async fn video(&self, mo: &MediaOpts, url: &str) -> Result<Value> {
+        let format = mo.format();
+        let args = one_video(&format);
+        let key = key(mo, url);
+        // Used once: after a failure, the next try gets new links.
+        let found = {
+            let mut all = self.found();
+            all.iter().position(|f| f.key == key).map(|i| all.remove(i))
+        };
+        if let Some(f) = found {
+            let mut asked = false;
+            let v = f
+                .answer
+                .get_or_try_init(|| {
+                    asked = true;
+                    self.json(mo, &args, url)
+                })
+                .await?;
+            if asked || f.fits(mo, v) {
+                return Ok(v.clone());
+            }
+            if let Ok(v) = self.pick(mo, &args, v).await {
+                return Ok(v);
+            }
+        }
+        self.json(mo, &args, url).await
     }
 
     /// "2026.12.10", or None if yt-dlp won't run.
@@ -193,7 +282,7 @@ impl Tools {
         if !self.has("yt-dlp") {
             return None;
         }
-        let out = tokio::time::timeout(std::time::Duration::from_secs(15),self.command(&self.ytdlp).arg("--version").output()).await.ok()?.ok()?;
+        let out = tokio::time::timeout(Duration::from_secs(15),self.command(&self.ytdlp).arg("--version").output()).await.ok()?.ok()?;
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !v.is_empty()).then_some(v)
     }
@@ -214,7 +303,7 @@ impl Tools {
     }
 
     async fn run_update(&self, before:&str)->Result<(bool,String)> {
-        let out = tokio::time::timeout(std::time::Duration::from_secs(180), self.command(&self.ytdlp).arg("-U").output())
+        let out = tokio::time::timeout(Duration::from_secs(180), self.command(&self.ytdlp).arg("-U").output())
             .await
             .map_err(|_| anyhow!("yt-dlp update timed out"))?
             .context("couldn't run yt-dlp")?;
@@ -241,6 +330,32 @@ impl Tools {
         }
         Ok(())
     }
+}
+
+/// The arguments for one video (no playlist) in `format`.
+fn one_video(format: &str) -> [&str; 6] {
+    // At the same resolution prefer MP4/M4A: plays in every player.
+    ["-J", "--no-playlist", "-f", format, "-S", "res,ext:mp4:m4a"]
+}
+
+fn answer(out: std::io::Result<std::process::Output>) -> Result<Value> {
+    let out = out.context("couldn't run yt-dlp")?;
+    if !out.status.success() {
+        let msg = ytdlp_error(&out.stderr);
+        if says_no_media(&String::from_utf8_lossy(&out.stderr)) {
+            return Err(NoMedia(msg).into());
+        }
+        bail!("{msg}");
+    }
+    serde_json::from_slice(&out.stdout).context("yt-dlp gave unreadable output")
+}
+
+/// The same video asked for in the same way, so also with the same login.
+fn key(mo: &MediaOpts, url: &str) -> String {
+    use sha2::Digest;
+    let video = crate::youtube::video_id(url).unwrap_or_else(|| url.to_string());
+    let login = mo.cookies.as_ref().map(|p| sha2::Sha256::digest(std::fs::read(p).unwrap_or_default()));
+    format!("{:?}", (video, &mo.referer, &mo.user_agent, &mo.cookies_from_browser, login))
 }
 
 /// The `tools` folder next to the program. Folders above it only while anydl is
@@ -523,7 +638,12 @@ pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaIn
     }
     let mut url = mix.unwrap_or_else(|| url.to_string());
     for _ in 0..3 {
-        let v = tools.json(mo, &args, &url).await?;
+        // Already being looked up for the download: don't ask twice.
+        let ahead = tools.found().iter().find(|f| f.key == key(mo, &url)).map(|f| f.answer.clone());
+        let v = match ahead {
+            Some(a) => a.get_or_try_init(|| tools.json(mo, &args, &url)).await?.clone(),
+            None => tools.json(mo, &args, &url).await?,
+        };
         let s = |k: &str| v[k].as_str().map(str::to_string);
         match v["_type"].as_str() {
             Some("url") | Some("url_transparent") => {
@@ -581,11 +701,16 @@ pub async fn inspect(tools: &Tools, mo: &MediaOpts, url: &str) -> Result<MediaIn
             None => v["video_ext"].as_str().is_some_and(|e| e != "none"),
         };
         let kind = if qualities.is_empty() && !video { "audio" } else { "video" };
+        let link = s("webpage_url").unwrap_or(url);
+        let known = key(mo, &link);
+        if !tools.found().iter().any(|f| f.key == known) {
+            tools.remember(known, None, Arc::new(OnceCell::new_with(Some(v.clone()))));
+        }
         return Ok(MediaInfo {
             kind: kind.into(),
             title: s("title").unwrap_or_else(|| "video".into()),
             site: s("extractor_key").unwrap_or_default(),
-            url: s("webpage_url").unwrap_or(url),
+            url: link,
             thumbnail: s("thumbnail"),
             duration: v["duration"].as_f64(),
             qualities,
@@ -607,7 +732,7 @@ pub async fn gallery_urls(tools: &Tools, mo: &MediaOpts, url: &str) -> Vec<Strin
         c.arg("--cookies").arg(f);
     }
     let run = c.args(["--get-urls", "--range", "1-200", "--"]).arg(url).output();
-    match tokio::time::timeout(std::time::Duration::from_secs(60), run).await {
+    match tokio::time::timeout(Duration::from_secs(60), run).await {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(str::trim)
@@ -695,9 +820,23 @@ async fn single(ctx: &Ctx<'_>, url: &str, pb: &ProgressBar) -> Result<PathBuf> {
     if let Some(l) = &ctx.opts.live {
         l.set_stage("Reading video info");
     }
-    let fmt = ctx.mo.format();
-    // At the same resolution prefer MP4/M4A: plays in every player.
-    let v = ctx.tools.json(ctx.mo, &["-J", "--no-playlist", "-f", &fmt, "-S", "res,ext:mp4:m4a"], url).await?;
+    let look = ctx.tools.video(ctx.mo, url);
+    tokio::pin!(look);
+    let start = Instant::now();
+    let v = loop {
+        tokio::select! {
+            v = &mut look => break v?,
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        if let Some(l) = &ctx.opts.live {
+            if l.cancelled() {
+                return Err(engine::Paused.into());
+            }
+            if start.elapsed() > Duration::from_secs(12) {
+                l.set_stage("Reading video info (the site is slow to answer)");
+            }
+        }
+    };
     download_info(ctx, &v, url, pb).await
 }
 
@@ -959,7 +1098,7 @@ async fn ytdlp_download(ctx: &Ctx<'_>, page: &str, fid: &str, part_name: &str, p
 
 #[cfg(all(test, windows))]
 mod update_tests {
-    use super::{exe, Tools};
+    use super::{exe, MediaOpts, Tools};
 
     /// A stand-in yt-dlp in a throwaway folder (never the real tools): `-U`
     /// replaces it with a broken copy and fails, as an interrupted update would.
@@ -977,6 +1116,7 @@ mod update_tests {
             ffmpeg_dir: None,
             deno: false,
             path_env: std::env::var_os("PATH").unwrap_or_default(),
+            found: Default::default(),
         };
         assert_eq!(tools.ytdlp_version().await.as_deref(), Some("2026.01.01"));
         let err = tools.update_ytdlp().await.unwrap_err();
@@ -986,6 +1126,51 @@ mod update_tests {
         // No backup copies left behind.
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_video_is_looked_up_once_for_the_window_and_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("yt-dlp.cmd");
+        // Notes how it was called, takes a second, and answers.
+        let script = "@echo off\r\necho %* | findstr load-info >nul && (echo pick>>\"%~dp0calls.txt\") || (echo ask>>\"%~dp0calls.txt\")\r\nping -n 2 127.0.0.1 >nul\r\necho {\"id\":\"x\"}\r\n";
+        std::fs::write(&fake, script).unwrap();
+        let mut tools = Tools::find_in(&[dir.path().to_path_buf()], Default::default());
+        if tools.is_none() {
+            std::fs::write(dir.path().join(exe("yt-dlp")), "").unwrap();
+            tools = Tools::find_in(&[dir.path().to_path_buf()], Default::default());
+        }
+        let mut tools = tools.unwrap();
+        tools.ytdlp = fake;
+        tools.path_env = std::env::var_os("PATH").unwrap_or_default();
+        let calls = || std::fs::read_to_string(dir.path().join("calls.txt")).unwrap().split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let (best, sound) = (MediaOpts::default(), MediaOpts { audio: Some("m4a".into()), ..Default::default() });
+        let (short, long) = ("https://youtu.be/abc_DEF-123", "https://www.youtube.com/watch?v=abc_DEF-123");
+
+        // Pressed while it is still being looked up: waits for that answer.
+        let (_, v) = tokio::join!(tools.look_ahead(&best, short), async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tools.video(&best, long).await
+        });
+        assert_eq!(v.unwrap()["id"], "x");
+        assert_eq!(calls(), ["ask"]);
+        // Trying again asks for new links.
+        tools.video(&best, long).await.unwrap();
+        assert_eq!(calls(), ["ask", "ask"]);
+        // Another choice than expected is picked from the same answer.
+        tools.look_ahead(&best, long).await;
+        tools.video(&sound, long).await.unwrap();
+        assert_eq!(calls(), ["ask", "ask", "ask", "pick"]);
+        let v = serde_json::json!({"requested_formats": [{"height": 720}]});
+        let at = |q| MediaOpts { quality: Some(q), ..Default::default() };
+        let found = super::Found { key: String::new(), asked: Some(at(1080)), at: std::time::Instant::now(), answer: Default::default() };
+        assert!(found.fits(&at(720), &v) && !found.fits(&at(480), &v) && !found.fits(&at(2160), &v) && !found.fits(&sound, &v));
+        // Another login may see something else.
+        let cookies = dir.path().join("cookies.txt");
+        std::fs::write(&cookies, "a").unwrap();
+        tools.look_ahead(&best, long).await;
+        tools.video(&MediaOpts { cookies: Some(cookies), ..Default::default() }, long).await.unwrap();
+        assert_eq!(calls().len(), 6);
     }
 
     /// yt-dlp and others read settings from the folder they run in.

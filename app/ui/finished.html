@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Download complete</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="fin">
+<div class="fin-top">
+  <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19" fill="var(--ok)"/><path d="M11.5 20.5l6 6 11-13" stroke="#fff" stroke-width="3.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <div><b id="fName"></b><span class="muted" id="fSize"></span></div>
+</div>
+<label class="fin-f">Address <input id="fUrl" readonly></label>
+<label class="fin-f">Saved as <input id="fPath" readonly></label>
+<div class="fin-more"><button class="lnk" id="fMore" hidden></button></div>
+<div class="btns">
+  <label class="check"><input type="checkbox" id="fOff"> Don't show this again</label><span style="flex:1"></span>
+  <button class="btn pri" id="fOpen">Open</button><button class="btn" id="fFolder">Open folder</button><button class="btn" id="fClose">Close</button>
+</div>
+<script src="finished.js"></script>
+</body>
+</html>

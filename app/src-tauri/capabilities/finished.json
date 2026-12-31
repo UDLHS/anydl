@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "finished",
+  "description": "What the Download complete window may use",
+  "windows": ["finished"],
+  "permissions": ["core:event:allow-listen"]
+}
