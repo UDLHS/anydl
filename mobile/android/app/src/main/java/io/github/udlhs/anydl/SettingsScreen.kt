@@ -146,7 +146,7 @@ fun SettingsScreen(back: () -> Unit) {
                     { Toggle("Keep anydl up to date", "New versions come by themselves on Wi-Fi", Settings.selfUpdate) { Settings.selfUpdate = it } },
                     {
                         val new = AppUpdate.found
-                        val now = if (AppUpdate.checking) "Checking" else if (AppUpdate.percent >= 0) "${AppUpdate.percent}%" else if (new != null) "Update" else "Check"
+                        val now = if (AppUpdate.checking) "Checking" else if (AppUpdate.percent >= 0) "${AppUpdate.percent}%" else if (AppUpdate.installing) "Installing" else if (AppUpdate.wanted) "Waiting" else if (new != null) "Update" else "Check"
                         Choice("Version ${AppUpdate.version}", new?.let { "anydl ${it.version} is here" }, now) { AppUpdate.now(context) }
                     },
                     { Choice("Licences", "What anydl is made of", "Show") { context.startActivity(Intent(context, LicencesActivity::class.java)) } },

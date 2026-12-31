@@ -1,6 +1,9 @@
 package io.github.udlhs.anydl
 
 import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -43,6 +46,12 @@ object AppUpdate {
     var checking by mutableStateOf(false)
         private set
 
+    /** The user pressed the button: install as soon as it can, also on screen. */
+    var wanted by mutableStateOf(false)
+        private set
+    var installing by mutableStateOf(false)
+        private set
+
     /** Sent to the phone's settings to allow updates. */
     private var asked = false
     private lateinit var app: Context
@@ -60,6 +69,7 @@ object AppUpdate {
 
     /** anydl came on screen. */
     fun shown(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(UpdatedReceiver.CHANNEL, 0)
         if (asked && app.packageManager.canRequestPackageInstalls()) update(context) else daily()
         asked = false
     }
@@ -68,7 +78,9 @@ object AppUpdate {
     private fun daily() {
         if (!Settings.selfUpdate) return
         val then = { _: Boolean -> if (found != null && Connection.wifi) get {} }
-        if (found != null) then(false) else if (System.currentTimeMillis() - Settings.checkedSelf !in 0..DAY) look(then)
+        // Android may have ended anydl since it was found, so look again for the rest.
+        val known = Settings.newestSelf.let { it.isNotEmpty() && newer(it, version) }
+        if (found != null) then(false) else if (known || System.currentTimeMillis() - Settings.checkedSelf !in 0..DAY) look(then)
     }
 
     /** The user asked. */
@@ -87,11 +99,15 @@ object AppUpdate {
             context.startActivity(Intent(ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")))
             return
         }
-        when {
-            ready -> if (busy()) Downloads.say("It will update when your downloads are finished") else install()
-            percent >= 0 -> Downloads.say("The update is on its way")
-            else -> get { error -> if (error) Downloads.say("Couldn't get the update. Try again") else update(context) }
-        }
+        if (installing) return
+        wanted = true
+        if (ready) quietly() else get {}
+    }
+
+    /** The notes of the new version, in the browser. */
+    fun news(context: Context) {
+        val page = Uri.parse("https://github.com/UDLHS/anydl/releases/tag/$TAG${found?.version ?: return}")
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, page)) }
     }
 
     /** Can it install without the user? */
@@ -99,7 +115,9 @@ object AppUpdate {
 
     /** anydl left the screen or finished its downloads, so maybe nobody notices an update now. */
     fun quietly() {
-        if (!ready || !alone) return
+        if (!ready) return
+        if (wanted && !busy()) return install()
+        if (!alone) return
         main.postDelayed({
             // Not under a video, music or another of its screens either.
             val now = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
@@ -121,6 +139,7 @@ object AppUpdate {
                     if (it != found) ready = false
                     found = it
                     Settings.checkedSelf = System.currentTimeMillis()
+                    Settings.newestSelf = it?.version.orEmpty()
                 }
                 then(result.isFailure)
             }
@@ -136,6 +155,8 @@ object AppUpdate {
             main.post {
                 percent = -1
                 ready = result.isSuccess
+                if (wanted && result.isFailure) Downloads.say("Couldn't get the update. Try again")
+                if (result.isFailure) wanted = false
                 then(result.isFailure)
                 quietly()
             }
@@ -174,6 +195,9 @@ object AppUpdate {
     /** Android ends anydl when it replaces it. */
     private fun install() {
         ready = false
+        Settings.tellUpdated = wanted
+        wanted = false
+        installing = true
         thread {
             val result = runCatching {
                 val installer = app.packageManager.packageInstaller
@@ -197,6 +221,8 @@ object AppUpdate {
     }
 
     fun failed() {
+        installing = false
+        Settings.tellUpdated = false
         ready = file.exists()
         if (App.visible) Downloads.say("The update wasn't installed")
     }
@@ -229,6 +255,31 @@ object AppUpdate {
 
     private const val TAG = "mobile-v"
     private const val DAY = 24 * 3600 * 1000L
+}
+
+/** Android ended anydl to replace it, and doesn't let it open itself again. */
+class UpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || !Settings.tellUpdated) return
+        Settings.tellUpdated = false
+        val notes = context.getSystemService(NotificationManager::class.java)
+        notes.createNotificationChannel(NotificationChannel(CHANNEL, "Updates of anydl", NotificationManager.IMPORTANCE_HIGH))
+        val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        notes.notify(
+            CHANNEL, 0,
+            Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.note)
+                .setContentTitle("anydl is updated")
+                .setContentText("You now have ${AppUpdate.version}. Tap to open it")
+                .setAutoCancel(true)
+                .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+                .build(),
+        )
+    }
+
+    companion object {
+        const val CHANNEL = "updated"
+    }
 }
 
 /** Android's answer to an update. */

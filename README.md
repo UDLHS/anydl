@@ -28,7 +28,7 @@ A free, open-source download manager for Windows and Android. It downloads files
 2. The installer isn't code-signed yet, so check it. Run this in PowerShell with your file's name, and compare the result with the SHA-256 on the release page:
 
    ```powershell
-   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.13_x64-setup.exe"
+   Get-FileHash "$env:USERPROFILE\Downloads\anydl_0.1.14_x64-setup.exe"
    ```
 
 3. Run the installer. If Windows shows "Windows protected your PC" and the SHA-256 matched, choose **More info → Run anyway**.
@@ -153,7 +153,7 @@ You can also sign in beforehand under **Settings → Sign-ins**. **Another site*
 
 ### 7. Update
 
-From 0.1.4 on, anydl gets new versions by itself on Wi-Fi. The first time, tap **Update** and allow anydl to install its updates. After that, on Android 12 or newer, they install while anydl isn't on screen. You can turn this off in Settings.
+From 0.1.4 on, anydl gets new versions by itself on Wi-Fi, and a card at the top tells you about them. The first time, tap **Update now** and allow anydl to install its updates. After that, on Android 12 or newer, they install while anydl isn't on screen. You can turn this off in Settings.
 
 An older version needs one last update by hand: download the newer APK and open it. Your list and settings stay.
 

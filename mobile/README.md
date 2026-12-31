@@ -134,7 +134,7 @@ yt-dlp knows many sites, but not all. When it finds nothing on a page:
 
 ### Updating anydl
 
-- Once a day, when anydl is opened, it reads the list of releases on GitHub and takes the newest `mobile-v…` one. The APK is downloaded only on Wi-Fi, unless the user taps **Update**.
+- Once a day, when anydl is opened, it reads the list of releases on GitHub and takes the newest `mobile-v…` one. The APK is downloaded only on Wi-Fi, unless the user taps **Update now**. After that tap it installs as soon as nothing downloads, also on screen. Android then closes anydl and doesn't let it reopen itself, so a notification does that.
 - The APK must have the SHA-256 that GitHub gives, and Android refuses one that isn't signed with our key.
 - The user allows it once, in Android's "Install unknown apps". From Android 12 on, updates then need no tap. They wait until anydl isn't on screen and nothing downloads, because Android ends the app when it replaces it.
 - To test it, build with `-Panydl.releases=http://127.0.0.1:PORT/releases` and a lower version, and serve GitHub's JSON from the PC.

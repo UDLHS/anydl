@@ -694,6 +694,7 @@ function openOptions(){
 function appText(s){
   return `Version ${s.current}` + (s.ready ? ` · ${s.ready} is ready` : s.error ? ` · ${s.error}` : s.checked ? ' · up to date' : '');
 }
+let newsLater = null; // the version the user put off, until anydl starts again
 async function showApp(checking){
   const s = await call(checking ? 'check_app_update' : 'app_update_status').catch(()=>null);
   if(!s) return;
@@ -701,13 +702,19 @@ async function showApp(checking){
   $('#oAppNow').textContent = s.ready ? 'Update now' : 'Check now';
   $('#appUpdate').hidden = !s.ready;
   $('#appUpdate').textContent = `Update to ${s.ready}`;
+  $('#news').hidden = !s.ready || newsLater===s.ready;
+  $('#newsTitle').textContent = `anydl ${s.ready} is ready`;
+  $('#newsText').textContent = s.waiting ? 'It installs when your downloads are finished.' : 'It takes a few seconds. Your downloads and settings stay.';
+  $('#newsGo').hidden = !!s.waiting;
   return s;
 }
 async function installApp(){
   if(await call('install_app_update').catch(()=>false)) toast('anydl will update soon', 'It waits until your downloads are finished.');
-  else setTimeout(showApp, 1500);
+  setTimeout(showApp, 1500);
 }
-$('#appUpdate').onclick = installApp;
+$('#appUpdate').onclick = $('#newsGo').onclick = installApp;
+$('#newsWhat').onclick = ()=>call('update_notes');
+$('#newsLater').onclick = async()=>{ newsLater = (await call('app_update_status')).ready; showApp(); };
 $('#oAppNow').onclick = async()=>{
   const b = $('#oAppNow');
   if(b.textContent==='Update now'){ hide('#dOpts'); return installApp(); }
@@ -846,7 +853,7 @@ function mock(cmd, a){
       return Promise.resolve(structuredClone(M.jobs));
     case 'get_settings': return Promise.resolve({...M.settings});
     case 'save_settings': M.settings = a.s; return Promise.resolve();
-    case 'app_update_status': case 'check_app_update': return Promise.resolve({current:'0.2.0',ready:window.__newApp||null,checked:true,error:null,updated:false});
+    case 'app_update_status': case 'check_app_update': return Promise.resolve({current:'0.2.0',ready:window.__newApp||null,waiting:!!window.__newWaits,checked:true,error:null,updated:false});
     case 'tools_status': return Promise.resolve({tools:[['yt-dlp','yt-dlp','finds the video and audio on a page','GPL-3.0-or-later (packaged program)',23676803],['ffmpeg','FFmpeg','joins video with sound and makes MP3s','LGPL-3.0-or-later',82792900],['deno','Deno','runs the scripts YouTube needs','MIT',44360302],['gallery-dl','gallery-dl','finds the pictures in image galleries','GPL-2.0',23444015]].map(([id,name,purpose,license,size])=>({id,name,version:'1.0',purpose,license,size,installed:(window.__have||[]).includes(id)}))});
     case 'install_tools': return new Promise((ok,no)=>setTimeout(()=>{ if(window.__failInstall) return no('no internet'); window.__have=[...(window.__have||[]),...a.ids]; ok(); },800));
     case 'dir_for': return Promise.resolve(M.settings.download_dir + (a.category&&a.category!=='General'?'\\'+a.category:''));
