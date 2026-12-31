@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.13 (unreleased)
+## 0.1.13 (2026-12-31)
 
 - **A window tells you when a download is complete,** also while anydl is closed to the tray. It has buttons to open the file or its folder. Turn it off with **Don't show this again**, or in Options.
 - **Videos start sooner.** anydl gets the video links while you choose the quality and folder, not after you click Start Download.
