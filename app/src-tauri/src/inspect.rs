@@ -381,6 +381,21 @@ pub fn not_a_video(info: &LinkInfo) -> bool {
     info.page || info.kind == "images" || info.kind == "files"
 }
 
+/// Looks a YouTube video up for the download while its window is still open.
+/// This takes yt-dlp several seconds. `login` is kept until it is done.
+pub fn ahead(m: &Manager, url: &str, quality: Option<u32>, audio: Option<String>, login: std::sync::Arc<Option<tempfile::TempPath>>) {
+    let Some(tools) = m.tools().filter(|t| media::Tools::missing(Some(t), &anydl::toolkit::VIDEO).is_empty()) else { return };
+    if anydl::youtube::video_id(url).is_none() {
+        return;
+    }
+    let mo = media::MediaOpts { cookies: login.as_ref().as_ref().map(|p| p.to_path_buf()), quality, audio, ..Default::default() };
+    let url = url.to_owned();
+    tokio::spawn(async move {
+        tools.look_ahead(&mo, &url).await;
+        drop(login);
+    });
+}
+
 /// The video yt-dlp finds on a page. Ok(None): it says there is none.
 pub async fn known(m: &Manager, url: &str, cookies: Option<&PathBuf>) -> anyhow::Result<Option<LinkInfo>> {
     let tools = m.tools().ok_or_else(|| anyhow::anyhow!("no tools"))?;

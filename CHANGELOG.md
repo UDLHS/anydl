@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13 (unreleased)
+
+- **A window tells you when a download is complete,** also while anydl is closed to the tray. It has buttons to open the file or its folder. Turn it off with **Don't show this again**, or in Options.
+- **Videos start sooner.** anydl gets the video links while you choose the quality and folder, not after you click Start Download.
+
 ## 0.1.12 (2026-12-31)
 
 - **anydl updates itself.** It gets a new version in the background and installs it while its window is closed and nothing downloads, or when you exit it. To update at once, click **Update to…** at the bottom of the window. Every update is checked against the project's signature. You can turn this off in Options. This is the last version you have to download by hand.

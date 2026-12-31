@@ -4,6 +4,7 @@
 mod appupdate;
 mod assoc;
 mod bridge;
+mod finished;
 mod grab;
 mod inspect;
 mod jobs;
@@ -114,9 +115,10 @@ async fn inspect_link(
     title: Option<String>,
 ) -> Result<inspect::LinkInfo, String> {
     let ext = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).cloned()).unwrap_or_default();
-    let session = bridge::cookie_session(&m.data_dir, ext.cookies.as_ref()).map_err(|e| e.to_string())?;
+    let session = Arc::new(bridge::cookie_session(&m.data_dir, ext.cookies.as_ref()).map_err(|e| e.to_string())?);
     let mut ext = ext;
-    ext.cookies = session.as_ref().map(|p| p.to_path_buf());
+    ext.cookies = session.as_ref().as_ref().map(|p| p.to_path_buf());
+    inspect::ahead(&m, &url, Some(m.settings().default_quality).filter(|q| *q > 0), None, session.clone());
     let skip = without_tools.unwrap_or(false);
     let video = video.unwrap_or(false);
     let sniffed = fallbacks.unwrap_or_default();
@@ -156,6 +158,16 @@ async fn inspect_link(
         }
     }
     Ok(info)
+}
+
+/// The browser said what a video is, so there is nothing to inspect. Its links
+/// are still needed: get them while the user chooses the folder.
+#[tauri::command]
+async fn look_ahead(m: M<'_>, url: String, token: Option<u64>, quality: Option<u32>, audio: Option<String>) -> Result<(), String> {
+    let cookies = token.and_then(|t| bridge::externals().lock().unwrap().get(&t).and_then(|e| e.cookies.clone()));
+    let session = bridge::cookie_session(&m.data_dir, cookies.as_ref()).map_err(|e| e.to_string())?;
+    inspect::ahead(&m, &url, quality, audio, Arc::new(session));
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -552,6 +564,12 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            if w.label() == finished::WINDOW {
+                if let WindowEvent::Destroyed = e {
+                    finished::closed();
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = e {
                 let to_tray = w.app_handle().state::<Arc<Manager>>().settings().close_to_tray;
                 if to_tray || w.app_handle().state::<Arc<Manager>>().save().is_err() {
@@ -576,6 +594,7 @@ fn main() {
             cancel_tools,
             open_tool_page,
             inspect_link,
+            look_ahead,
             pick_torrent,
             add_download,
             pause,
@@ -590,6 +609,9 @@ fn main() {
             pick_folder,
             read_clipboard,
             startup_link,
+            finished::finished_downloads,
+            finished::show_finished,
+            finished::finished_done,
             magnet_handler,
             ytdlp_status,
             grab_start,

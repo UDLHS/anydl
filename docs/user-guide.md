@@ -47,7 +47,7 @@ Paste the link of the page, or use the download button on the video.
 
 Pick a quality, or **MP3** or **M4A** for sound only. Playlists and galleries show a list to tick. The sizes are estimates.
 
-A link to a single YouTube video shows its qualities after about a second. Playlists, live or age-restricted videos and other sites can take longer, because yt-dlp looks them up. After you click **Start Download**, the window says "Reading video info" while yt-dlp gets the actual video links.
+A link to a single YouTube video shows its qualities after about a second. Playlists, live or age-restricted videos and other sites can take longer, because yt-dlp looks them up. yt-dlp gets the actual video links while you choose the quality and folder. If it needs longer, the window says "Reading video info" after you click **Start Download**.
 
 The first video needs a few free programs, which anydl offers to install. See [Getting started](getting-started.md#5-videos-the-first-time). yt-dlp, the one that reads video sites, updates itself once a day.
 
@@ -86,6 +86,7 @@ It stays on that site unless you untick it, and stops at 500 pages unless you ch
 | Connections | The most connections per file. anydl finds the best number below it by itself |
 | Speed limit | In KB/s for everything. 0 means no limit |
 | Video quality | The quality chosen first for videos |
+| Show a window when a download finishes | **Download complete**, with buttons to open the file or its folder. It waits while a film or game fills the screen. With this off, you see a short message in anydl instead |
 | Closing the window keeps anydl running | Keeps it in the tray for the browser. To quit completely, right-click the tray icon and choose Exit |
 | Media tools | Shows and installs the programs for videos and galleries |
 

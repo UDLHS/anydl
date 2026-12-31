@@ -158,7 +158,7 @@ function renderProg(){
   const j = byId(progId); if(!j){ hide('#dProg'); return; }
   const p = j.size ? Math.min(100, j.done/j.size*100) : 0;
   const unsized = j.status!=='done' && !j.size;   // the server didn't say how big it is
-  $('#pTitle').textContent = `${unsized ? fmt(j.done)||'0 B' : j.status==='done'?'100%':percent(p)} ${j.name}`;
+  $('#pTitle').textContent = unsized && !j.done ? j.name : `${unsized ? fmt(j.done) : j.status==='done'?'100%':percent(p)} ${j.name}`;
   $('#pUrl').textContent = j.url;
   const paused = j.kind==='file' && !j.resumable && j.response ? 'Paused · If the connection closes, Resume starts over' : 'Paused';
   $('#pStatus').textContent = {running:j.stage||'Receiving data…',done:'Complete',paused,error:'Error: '+(j.error||''),queued:'Waiting for a free slot',later:'In queue (download later)'}[j.status];
@@ -248,6 +248,7 @@ async function openInfo(url, ext, withoutTools=false){
   if(pending!==myDialog) return;
   let info = known ? { ...known, fromBrowser: true } : await call('inspect_link', { url, token: pending.token, fallbacks: ext?.sniffed || [], withoutTools, video: ext?.kind==='video', playing: ext?.kind==='video' && ext.url!==url ? ext.url : null, title: ext?.title || null }).catch(e=>({kind:'error', error:String(e)}));
   if(pending!==myDialog) return;   // dialog was closed or reused
+  if(known?.kind==='media'){ const [quality, audio] = wanted(known.selected); call('look_ahead',{url:info.url, token:pending.token, quality, audio}).catch(()=>{}); }
   pending.info = info;
   drawInfo();
   center($('#dInfo'));
@@ -452,10 +453,12 @@ async function updatePath(){
     } else dialog.dirOverride=input.value;
   };
 }
+// A choice such as 'v1080' as [quality, audio].
+const wanted = q => [q?.startsWith('v') ? +q.slice(1) : q==='best' ? 8640 : null, q==='mp3'||q==='m4a' ? q : null];
 async function addFromInfo(start){
   const info = pending.info; if(!info || info.kind==='error') return;
   const q = chosenQuality(), path = $('#infoPath').value.trim(), cat = $('#infoCat').value, desc = $('#infoDesc').value;
-  const quality = q && q.startsWith('v') ? +q.slice(1) : q==='best' ? 8640 : null, audio = q==='mp3'||q==='m4a' ? q : null;
+  const [quality, audio] = wanted(q);
   let ids;
   if(!path) throw Error('Choose a destination first.');
   const base = { token: pending.token, category: cat, start, description: desc, site: info.site, quality, audio };
@@ -683,7 +686,7 @@ function openOptions(){
   const s = settings;
   $('#oDir').value = s.download_dir; $('#oCat').checked = s.category_folders; $('#oPar').value = s.max_parallel; $('#oConns').value = s.max_conns;
   $('#oLimit').value = s.speed_limit_kb; $('#oQual').value = s.default_quality || 0; $('#oClip').checked = s.clipboard_watch; $('#oTray').checked = s.close_to_tray; $('#oDark').checked = s.dark; $('#oBoot').checked = s.start_with_windows !== false;
-  $('#oUpnp').checked = !!s.upnp; $('#oAuto').checked = s.auto_update !== false;
+  $('#oUpnp').checked = !!s.upnp; $('#oAuto').checked = s.auto_update !== false; $('#oDone').checked = s.show_finished !== false;
   showMagnet(); showYtdlp(); showApp(); toolsSummary();
   show('#dOpts');
 }
@@ -742,7 +745,7 @@ $('#oMagnetSet').onclick = ()=>{ call('open_default_apps'); toast('Windows Setti
 $('#oBrowse').onclick = async()=>{ const d = await call('pick_folder').catch(()=>null); if(d) $('#oDir').value = d; };
 $('#oSave').onclick = async()=>{
   settings = { ...settings, download_dir: $('#oDir').value, category_folders: $('#oCat').checked, max_parallel: +$('#oPar').value, max_conns: +$('#oConns').value,
-    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked, upnp: $('#oUpnp').checked, auto_update: $('#oAuto').checked };
+    speed_limit_kb: Math.max(0, +$('#oLimit').value||0), default_quality: +$('#oQual').value, clipboard_watch: $('#oClip').checked, close_to_tray: $('#oTray').checked, dark: $('#oDark').checked, start_with_windows: $('#oBoot').checked, upnp: $('#oUpnp').checked, auto_update: $('#oAuto').checked, show_finished: $('#oDone').checked };
   try {await call('save_settings', { s: settings })} catch(e){settings=await call('get_settings');return saveError(e)} applyTheme(); hide('#dOpts');
 };
 
@@ -757,6 +760,7 @@ function toast(title, sub, cls='', buttons=[], ms=8000){
 }
 // Drop .torrent files (or a text file of links) on the window.
 on('tauri://drag-drop', ev=>{ const p = (ev.paths||[]).find(x=>/\.torrent$/i.test(x)); if(p) openInfo(p); });
+on('settings-changed', async()=>{ settings = await call('get_settings'); $('#oDone').checked = settings.show_finished; });
 on('ytdlp-updated', v=>toast('yt-dlp updated', `Now on ${v}, so video sites keep working.`, 'ok', [], 6000));
 on('clipboard-link', ev=>toast('Link copied', ev.url, '', [['Download', ()=>openInfo(ev.url), true]], 10000));
 let checkingInbox=false;
@@ -788,7 +792,9 @@ on('external-link', ev=>{
   openInfo(ev.kind==='video' && ev.pageUrl ? ev.pageUrl : ev.url, ev);
 });
 on('job-finished', ev=>{ refresh();
-  if(ev.what==='done') toast('Download complete', ev.name, 'ok', [['Open', ()=>call('open_file',{id:ev.id}), true], ['Folder', ()=>call('open_folder',{id:ev.id})]]);
+  // The Download complete window takes over from the status window.
+  if(ev.what==='done' && settings.show_finished!==false){ if(progId===ev.id) hide('#dProg'); }
+  else if(ev.what==='done') toast('Download complete', ev.name, 'ok', [['Open', ()=>call('open_file',{id:ev.id}), true], ['Folder', ()=>call('open_folder',{id:ev.id})]]);
   else toast('Download failed', ev.name, 'bad', [['Details', ()=>openProg(ev.id)]]);
 });
 
@@ -844,6 +850,7 @@ function mock(cmd, a){
     case 'tools_status': return Promise.resolve({tools:[['yt-dlp','yt-dlp','finds the video and audio on a page','GPL-3.0-or-later (packaged program)',23676803],['ffmpeg','FFmpeg','joins video with sound and makes MP3s','LGPL-3.0-or-later',82792900],['deno','Deno','runs the scripts YouTube needs','MIT',44360302],['gallery-dl','gallery-dl','finds the pictures in image galleries','GPL-2.0',23444015]].map(([id,name,purpose,license,size])=>({id,name,version:'1.0',purpose,license,size,installed:(window.__have||[]).includes(id)}))});
     case 'install_tools': return new Promise((ok,no)=>setTimeout(()=>{ if(window.__failInstall) return no('no internet'); window.__have=[...(window.__have||[]),...a.ids]; ok(); },800));
     case 'dir_for': return Promise.resolve(M.settings.download_dir + (a.category&&a.category!=='General'?'\\'+a.category:''));
+    case 'look_ahead': return Promise.resolve();
     case 'inspect_link': return new Promise(r=>setTimeout(()=>r(/youtu/.test(a.url) && !a.withoutTools && !(window.__have||[]).includes('ffmpeg') ? {kind:'tools',url:a.url,needs:['yt-dlp','ffmpeg','deno']} : /moodle/.test(a.url) ? {kind:'error',url:a.url,error:'HTTP 407: the server rejected both requests. Refresh the file in Chrome and try again.'} : /youtu/.test(a.url) ? {kind:'media',url:a.url,title:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film',filename:'Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film.mp4',category:'Video',site:'Youtube',thumbnail:null,duration:634,qualities:[{height:2160,size:640e6},{height:1440,size:330e6},{height:1080,size:190e6},{height:720,size:100e6},{height:480,size:52e6}],audio_size:30e6,entries:[],files:[],resumable:true}
       : /list=/.test(a.url) ? {kind:'playlist',url:a.url,title:'Team Fortress 2 [2010 Version]',site:'YoutubeTab',qualities:[],entries:[...Array(6)].map((_,i)=>({title:'Let\'s Play Team Fortress 2 - part '+(i+1),url:'https://youtu.be/x'+i,duration:600+i*37})),files:[],category:'Video'}
       : /^magnet:|\.torrent$/i.test(a.url) ? {kind:'torrent',url:a.url,title:'Big Buck Bunny',filename:'Big Buck Bunny',size:276446227,resumable:true,category:'Video',site:'BitTorrent',qualities:[],entries:[],files:[],source:'C:\\anydl\\torrents\\dd82.torrent',

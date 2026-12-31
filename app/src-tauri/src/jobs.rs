@@ -122,6 +122,8 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// Install new versions of anydl by itself.
     pub auto_update: bool,
+    /// Show a small window when a download finishes.
+    pub show_finished: bool,
     /// Torrents: ask the router to open our port (UPnP).
     pub upnp: bool,
     /// The user has answered the first-run questions. On a new installation,
@@ -144,6 +146,7 @@ impl Default for Settings {
             default_quality: 1080,
             start_with_windows: false,
             auto_update: true,
+            show_finished: true,
             upnp: false,
             setup_done: false,
         }
@@ -716,6 +719,9 @@ impl Manager {
         });
         self.live.lock().unwrap().remove(&id);
         if let Some((what, name)) = notify {
+            if what == "done" && self.settings().show_finished {
+                crate::finished::add(&self.app, id);
+            }
             let _ = self.app.emit("job-finished", serde_json::json!({ "id": id, "what": what, "name": name }));
         }
     }
