@@ -579,19 +579,40 @@ async fn fetch_chunk(sh: &Shared, src: &Source, idx: usize, chunk: u64) -> Resul
 /// GET bytes [from, to) of the file into range `idx`.
 async fn request_range(sh: &Shared, src: &Source, idx: usize, from: u64, to: u64) -> Result<()> {
     let target = src.target.read().unwrap().clone();
-    let request = src
-        .client
-        .get(target.url.clone())
-        .headers(target.headers.clone())
-        .header("Accept-Encoding", "identity")
-        .header(RANGE, format!("bytes={}-{}", from, to - 1));
-    let request = if src.mirror { request } else { request.header("If-Range", &sh.validator) };
-    let resp = tokio::time::timeout(READ_TIMEOUT, request.send()).await?.map_err(reqwest::Error::without_url)?;
-    // A redirect here would be another resource or another destination:
-    // never use it silently. The refresh path re-checks identity instead.
-    if resp.url() != &target.url || resp.status().is_redirection() {
-        return Err(Refused("the link now redirects elsewhere".into()).into());
-    }
+    let (mut url, mut headers, mut hops) = (target.url.clone(), target.headers.clone(), 0);
+    let resp = loop {
+        let request = src
+            .client
+            .get(url.clone())
+            .headers(headers.clone())
+            .header("Accept-Encoding", "identity")
+            .header(RANGE, format!("bytes={}-{}", from, to - 1));
+        let request = if src.mirror { request } else { request.header("If-Range", &sh.validator) };
+        let resp = tokio::time::timeout(READ_TIMEOUT, request.send()).await?.map_err(reqwest::Error::without_url)?;
+        let next = if resp.status().is_redirection() {
+            let to = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok());
+            to.and_then(|to| url.join(to).ok())
+        } else if resp.url() == &url {
+            break resp;
+        } else {
+            Some(resp.url().clone())
+        };
+        // Some sites send only a part of a file to another server. That is
+        // fine for the same file. Anything else would be another resource:
+        // never use it silently. The refresh path re-checks identity instead.
+        let strong = sh.validator.starts_with('"');
+        let next = next.filter(|n| !src.mirror && hops < 5 && crate::meta::same_resource(target.url.as_str(), n, strong));
+        let Some(next) = next else {
+            return Err(Refused("the link now redirects elsewhere".into()).into());
+        };
+        if !resp.status().is_redirection() {
+            break resp;
+        }
+        if !crate::auth::same_origin(&url, &next) {
+            headers = crate::auth::plain_for(&headers, &next);
+        }
+        (url, hops) = (next, hops + 1);
+    };
     let st = resp.status();
     if st == StatusCode::TOO_MANY_REQUESTS || st == StatusCode::SERVICE_UNAVAILABLE {
         if let Some(secs) = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| {
@@ -1371,8 +1392,8 @@ async fn segmented(
             }
         }
 
-        // The link we were sent to stopped working (signed links expire):
-        // ask the original link again for a fresh one.
+        // The link we were sent to stopped working (signed links expire), or
+        // sends us elsewhere: ask the original link again for a fresh one.
         if let Some(h) = refresher.take_if(|h| h.is_finished()) {
             if let Some(Ok(Some(fresh))) = futures_util::FutureExt::now_or_never(h) {
                 for s in sh.sources.read().unwrap().iter().filter(|s| !s.mirror) {
@@ -1386,7 +1407,6 @@ async fn segmented(
         }
         if sh.expired.swap(false, SeqCst)
             && refresher.is_none()
-            && info.origin != info.final_url
             && last_refresh.is_none_or(|t| now - t > Duration::from_secs(5))
         {
             last_refresh = Some(now);
@@ -1401,7 +1421,7 @@ async fn segmented(
                 // its signature (another host, port or path is another file).
                 (p.ranges
                     && p.total == Some(total)
-                    && validator.starts_with('"')
+                    && (validator.starts_with('"') || crate::meta::same_video(current.as_str(), &p.final_url))
                     && p.validator() == Some(validator.as_str())
                     && crate::meta::same_resource(current.as_str(), &p.final_url, true))
                 .then(|| target_for(p.final_url.clone(), &p.origin, p.kept, &plain, &creds))

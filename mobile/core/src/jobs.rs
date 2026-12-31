@@ -2,6 +2,7 @@ use crate::pieces::{self, Pieces};
 use anydl::{
     auth::Credentials,
     engine::{self, Global, Live, Options, RateLimiter},
+    meta,
     probe, resolve, safety,
     torrent::{self, Torrents},
 };
@@ -26,6 +27,8 @@ const BROWSER: &str =
 const AT_ONCE: usize = 3;
 /// Fewer than on a PC: phones have less memory and slower storage.
 const CONNECTIONS: usize = 16;
+/// How often links are looked up again before the user has to ask for it.
+const RENEW: u8 = 3;
 /// Pieces of the progress strip of a file. Torrents bring their own.
 const STRIP: u64 = 8;
 
@@ -42,6 +45,10 @@ enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum State {
+    /// A video of a playlist, or one whose links stopped working. The app
+    /// looks up its links when its turn comes, because they expire, then
+    /// answers `found`.
+    Finding,
     /// Waiting for a turn, or running.
     Active,
     /// Starts by itself on Wi-Fi.
@@ -96,6 +103,15 @@ struct Job {
     /// The torrent's picked files. None: all of them.
     #[serde(default)]
     only: Option<Vec<usize>>,
+    /// The app can look up `source` again when a link stops working.
+    #[serde(default)]
+    again: bool,
+    /// The links stopped working: look them up before going on.
+    #[serde(default)]
+    stale: bool,
+    /// How often that happened by itself.
+    #[serde(default)]
+    renewed: u8,
     /// What the app wants to remember, such as the site. Not used here.
     #[serde(default)]
     info: Value,
@@ -108,6 +124,31 @@ struct Job {
 }
 
 impl Job {
+    /// What a job that may go on does next.
+    fn next(&self) -> State {
+        if self.kind == Kind::Media && (self.parts.is_empty() || self.stale) { State::Finding } else { State::Active }
+    }
+
+    /// Goes on with new links. What is finished stays.
+    fn renew(&mut self, parts: Vec<Part>) {
+        self.stale = false;
+        let fits = parts.len() == self.parts.len()
+            && parts.iter().zip(&self.parts).all(|(a, b)| a.ext == b.ext && a.pieces.is_some() == b.pieces.is_some());
+        let old = std::mem::replace(&mut self.parts, parts);
+        let whole = !self.joined();
+        for (new, old) in self.parts.iter_mut().zip(old).filter(|_| fits) {
+            if old.path.is_some() {
+                *new = old;
+            } else if whole && !url::Url::parse(&new.url).is_ok_and(|u| meta::same_video(&old.url, &u)) {
+                // The engine can't be sure that it is the same file, and would
+                // leave the half one in the user's folder.
+                if let Some(path) = self.path.take() {
+                    forget_half(&path);
+                }
+            }
+        }
+    }
+
     /// The app has to turn the parts into one file.
     fn joined(&self) -> bool {
         self.kind == Kind::Media && (self.parts.len() == 2 || self.parts.iter().any(|p| p.pieces.is_some()))
@@ -289,6 +330,27 @@ impl Core {
                 }
                 Ok(Value::Null)
             }
+            // What a `Finding` job is.
+            "found" => {
+                let (parts, name) = media(Kind::Media, m)?;
+                self.inner.change(id()?, |j| {
+                    // Only once, and it may have been paused meanwhile.
+                    if j.kind == Kind::Media && (j.parts.is_empty() || j.stale) && j.state != State::Done {
+                        if j.stale {
+                            j.renew(parts);
+                        } else {
+                            j.parts = parts;
+                            j.name = file_name(&name);
+                            j.size = m["size"].as_u64().unwrap_or(0);
+                        }
+                        j.info = m["info"].clone();
+                        if j.state == State::Finding {
+                            j.state = State::Active;
+                        }
+                    }
+                })?;
+                self.settle().map(|_| Value::Null)
+            }
             // All sign-ins at once, as a cookies.txt.
             "cookies" => {
                 *self.inner.sites.lock().unwrap() = Credentials::from_netscape(m["text"].as_str().unwrap_or_default());
@@ -323,21 +385,7 @@ impl Core {
 
     fn add(&self, m: &Value) -> Result<Value> {
         let kind: Kind = serde_json::from_value(m["kind"].clone()).context("unknown kind of download")?;
-        let mut parts: Vec<Part> = match kind {
-            Kind::Media | Kind::Photos => serde_json::from_value(m["parts"].clone())?,
-            _ => vec![],
-        };
-        if parts.is_empty() && kind == Kind::Photos || kind == Kind::Media && !matches!(parts.len(), 1 | 2) {
-            bail!("nothing to download was found");
-        }
-        // The site chooses these names, and "funny.apk" would open as an app.
-        let mut name = m["name"].as_str().unwrap_or("download").to_string();
-        for part in &mut parts {
-            part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
-        }
-        if kind == Kind::Media && safety::media_ext(name.rsplit_once('.').map_or("", |(_, e)| e), "").is_empty() {
-            name.push_str(".mp4");
-        }
+        let (parts, name) = media(kind, m)?;
         let source = m["source"].as_str().filter(|s| !s.is_empty()).context("no link")?.to_string();
         let only: Option<Vec<usize>> = serde_json::from_value(m["only"].clone()).context("bad file list")?;
         if only.as_ref().is_some_and(|o| o.is_empty()) {
@@ -351,6 +399,7 @@ impl Core {
                 kind,
                 name: file_name(&name),
                 source,
+                // `settle` decides.
                 state: State::Active,
                 size: m["size"].as_u64().unwrap_or(0),
                 done: 0,
@@ -360,6 +409,9 @@ impl Core {
                 parts,
                 wifi: m["wifi"].as_bool(),
                 only,
+                again: kind == Kind::Media && (m["later"] == true || m["again"] == true),
+                stale: false,
+                renewed: 0,
                 info: m["info"].clone(),
                 finished: 0,
                 strip: vec![],
@@ -380,7 +432,9 @@ impl Core {
             }
             if matches!(j.state, State::Paused | State::Failed) {
                 merge = j.joined() && j.parts.iter().all(|p| p.path.is_some());
-                j.state = if merge { State::Merging } else { State::Active };
+                j.stale |= !merge && j.again && j.state == State::Failed;
+                j.renewed = 0;
+                j.state = if merge { State::Merging } else { j.next() };
                 j.error = None;
             }
         })?;
@@ -401,11 +455,15 @@ impl Core {
         {
             let mut jobs = self.inner.jobs.lock().unwrap();
             let mut changed = false;
-            for j in jobs.iter_mut().filter(|j| matches!(j.state, State::Active | State::Waiting)) {
-                let state = if network.holds(j) { State::Waiting } else { State::Active };
+            for j in jobs.iter_mut().filter(|j| matches!(j.state, State::Finding | State::Active | State::Waiting)) {
+                let state = if network.holds(j) { State::Waiting } else { j.next() };
                 changed |= state != j.state;
                 j.state = state;
-                if state == State::Active { start.push(j.id) } else { hold.push(j.id) }
+                match state {
+                    State::Active => start.push(j.id),
+                    State::Waiting => hold.push(j.id),
+                    _ => {}
+                }
             }
             if changed {
                 self.inner.save(&jobs)?;
@@ -481,6 +539,7 @@ impl Inner {
                     "stage": live.map(|l| l.stage.lock().unwrap().clone()).unwrap_or_default(),
                     // What the app needs to join a video.
                     "parts": if j.state == State::Merging { j.parts.iter().map(|p| json!(p.path)).collect() } else { vec![] },
+                    "source": if j.state == State::Finding { &j.source } else { "" },
                     "out": self.out,
                 })
             })
@@ -489,7 +548,7 @@ impl Inner {
 
     fn pause(&self, id: u64) -> Result<()> {
         self.change(id, |j| {
-            if matches!(j.state, State::Active | State::Waiting) {
+            if matches!(j.state, State::Finding | State::Active | State::Waiting) {
                 j.state = State::Paused;
             }
         })?;
@@ -572,11 +631,7 @@ impl Inner {
             return;
         }
         if let Some(path) = &job.path {
-            for suffix in [".anydl-part", ".anydl"] {
-                let mut p = path.clone().into_os_string();
-                p.push(suffix);
-                let _ = std::fs::remove_file(p);
-            }
+            forget_half(path);
         }
     }
 
@@ -629,6 +684,14 @@ impl Inner {
                         }
                         if engine::is_paused(&e) {
                             again = j.state == State::Active;
+                        } else if j.again && j.renewed < RENEW {
+                            // Links expire, and many belong to one network: the
+                            // phone may have gone from mobile data to Wi-Fi.
+                            j.renewed += 1;
+                            j.stale = true;
+                            if j.state == State::Active {
+                                j.state = State::Finding;
+                            }
                         } else {
                             j.state = State::Failed;
                             j.error = Some(format!("{e:#}"));
@@ -906,6 +969,37 @@ impl Inner {
             "files": info.files.iter().map(|f| json!({ "index": f.index, "name": f.path, "size": f.size })).collect::<Vec<_>>(),
         }))
     }
+}
+
+/// Deletes what the engine has of an unfinished file.
+fn forget_half(path: &Path) {
+    for suffix in [".anydl-part", ".anydl"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The parts and name of what a site offers. The site chooses the names, and
+/// "funny.apk" would open as an app.
+fn media(kind: Kind, m: &Value) -> Result<(Vec<Part>, String)> {
+    let mut parts: Vec<Part> = match kind {
+        // Of a playlist: they are found later.
+        Kind::Media if m["later"] == true => vec![],
+        Kind::Media | Kind::Photos => serde_json::from_value(m["parts"].clone())?,
+        _ => vec![],
+    };
+    if parts.is_empty() && kind == Kind::Photos || kind == Kind::Media && m["later"] != true && !matches!(parts.len(), 1 | 2) {
+        bail!("nothing to download was found");
+    }
+    let mut name = m["name"].as_str().unwrap_or("download").to_string();
+    for part in &mut parts {
+        part.ext = safety::media_ext(&part.ext, if kind == Kind::Photos { "jpg" } else { "mp4" }).into();
+    }
+    if kind == Kind::Media && safety::media_ext(name.rsplit_once('.').map_or("", |(_, e)| e), "").is_empty() {
+        name.push_str(".mp4");
+    }
+    Ok((parts, name))
 }
 
 fn now() -> u64 {

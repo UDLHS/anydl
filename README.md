@@ -14,10 +14,10 @@ A free, open-source download manager for Windows and Android. It downloads files
 
 - **Several connections per file**, as many as actually help. One connection when the server allows no more.
 - **Safe resume.** It continues only when the server confirms it is still the same file.
-- **Videos and music** from many sites, with a choice of quality or sound only.
+- **Videos, music and playlists** from many sites, with a choice of quality or sound only.
 - **Torrents and magnet links,** with a choice of files.
 - **Files behind a login,** using your browser's logins on Windows, or a sign-in inside anydl on Android.
-- **Windows only, for now:** playlists, MP3, image galleries, and the Site Grabber, which collects every PDF, image or other file type from a website.
+- **Windows only, for now:** MP3, image galleries, and the Site Grabber, which collects every PDF, image or other file type from a website.
 - **No ads, accounts or telemetry.** See [PRIVACY.md](PRIVACY.md).
 
 ## Windows walkthrough

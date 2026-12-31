@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -202,6 +204,7 @@ private fun ColumnScope.Choose(found: Found, start: (Set<Int>, Boolean?) -> Unit
             when (found) {
                 is Found.Video -> setOf(usual(found.choices))
                 is Found.Photos -> List(found.parts.length()) { it }.toSet()
+                is Found.Many -> found.items.indices.toSet()
                 is Found.Torrent -> found.files.map { it.index }.toSet()
                 is Found.Plain -> emptySet()
             },
@@ -213,19 +216,21 @@ private fun ColumnScope.Choose(found: Found, start: (Set<Int>, Boolean?) -> Unit
         when (found) {
             is Found.Video -> choices(found, picked.single()) { picked = setOf(it) }
             is Found.Photos -> photos(found, picked, flip)
+            is Found.Many -> videos(found, picked, { picked = it }, flip)
             is Found.Torrent -> files(found, picked, flip)
             is Found.Plain -> {}
         }
     }
     val size = when (found) {
         is Found.Video -> found.choices[picked.single()].size
-        is Found.Photos -> 0
+        is Found.Photos, is Found.Many -> 0
         is Found.Torrent -> found.files.filter { it.index in picked }.sumOf { it.size }
         is Found.Plain -> found.size
     }
     val what = when (found) {
         is Found.Video -> if (found.choices[picked.single()].lines < 0) "Download sound" else "Download video"
         is Found.Photos -> "Save ${count(picked.size, "picture")}"
+        is Found.Many -> "Download ${count(picked.size, if (Settings.quality < 0) "audio file" else "video")}"
         is Found.Torrent -> "Download ${count(picked.size, "file")}"
         is Found.Plain -> "Download"
     }
@@ -255,6 +260,7 @@ private fun About(found: Found) {
     val (type, thumb, length, about) = when (found) {
         is Found.Video -> Quad(Type.Video, found.thumb, found.length, found.site)
         is Found.Photos -> Quad(Type.Picture, found.thumb, 0, "${found.site}, ${count(found.parts.length(), "picture")}")
+        is Found.Many -> Quad(Type.Video, found.thumb, 0, "${found.site}, " + if (found.more) "the first ${found.items.size} videos" else count(found.items.size, "video"))
         is Found.Torrent -> Quad(Type.Torrent, "", 0, "Torrent, ${count(found.files.size, "file")}")
         is Found.Plain -> Quad(Type.of("file", found.name), "", 0, site(found.source) + if (found.resumable) ", can be paused" else "")
     }
@@ -321,6 +327,46 @@ private fun LazyListScope.photos(found: Found.Photos, picked: Set<Int>, flip: (I
             }
             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
+    }
+}
+
+/** The quality for all of them, then what to tick. */
+private fun LazyListScope.videos(found: Found.Many, picked: Set<Int>, set: (Set<Int>) -> Unit, flip: (Int) -> Unit) {
+    item {
+        val c = Look.colours
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), Arrangement.spacedBy(8.dp)) {
+            for ((lines, name) in qualities()) {
+                val on = lines == Settings.quality
+                Box(
+                    Modifier.clip(CircleShape).background(if (on) c.accent else c.sunk).selectable(on, role = Role.RadioButton) { Settings.quality = lines }
+                        .height(44.dp).padding(horizontal = 16.dp),
+                    Alignment.Center,
+                ) { Text(name, color = if (on) c.onAccent else c.text, style = Look.strong) }
+            }
+        }
+        val all = picked.size == found.items.size
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(all, role = Role.Checkbox) { set(if (all) emptySet() else found.items.indices.toSet()) }
+                .defaultMinSize(minHeight = 54.dp).padding(horizontal = 16.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Tick(all, square = true)
+            Text("All", Modifier.weight(1f), style = Look.strong)
+            Note("${picked.size} of ${found.items.size}")
+        }
+    }
+    itemsIndexed(found.items) { i, video ->
+        val c = Look.colours
+        Row(
+            Modifier.fillMaxWidth().clip(edge(i, found.items.size)).background(if (i in picked) c.tint else c.sunk)
+                .toggleable(i in picked, role = Role.Checkbox) { flip(i) }.padding(horizontal = 16.dp, vertical = 8.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Tick(i in picked, square = true)
+            Tile(Type.Video, webPicture(video.thumb), video.length, 52.dp)
+            Text(video.name, Modifier.weight(1f), style = Look.strong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (i < found.items.lastIndex) HorizontalDivider(color = c.line)
     }
 }
 
@@ -449,6 +495,7 @@ private fun headline(job: Job): AnnotatedString = when (job.state) {
         }
     }
     "merging" -> AnnotatedString("Finishing")
+    "finding" -> AnnotatedString(if (job.id == Downloads.finding) "Finding it" else "Waiting")
     "waiting" -> AnnotatedString("Waiting")
     "paused" -> AnnotatedString("Paused")
     else -> AnnotatedString("Stopped")

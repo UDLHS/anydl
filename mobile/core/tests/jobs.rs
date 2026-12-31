@@ -140,6 +140,86 @@ fn speed_and_downloads_at_once_can_change_while_running() {
     assert!(start.elapsed() < Duration::from_secs(8), "the limit stayed");
 }
 
+/// A video of a playlist: the app looks it up when its turn comes.
+#[test]
+fn a_video_is_found_later() {
+    let (web, phone) = (files(1 << 20), Phone::new());
+    let core = phone.open();
+    let add = |n: u32| ask(&core, json!({"do": "add", "kind": "media", "later": true, "source": format!("https://site/{n}"), "name": "One.mp4", "info": {"lines": 720}}));
+    let id = add(1);
+    let job = first(&core);
+    assert_eq!((job["state"].as_str(), job["source"].as_str(), job["info"]["lines"].as_u64()), (Some("finding"), Some("https://site/1"), Some(720)));
+
+    // Paused and resumed, held for Wi-Fi, and after a restart: still to be found.
+    ask(&core, json!({"do": "pause", "id": id}));
+    assert_eq!(first(&core)["state"], "paused");
+    ask(&core, json!({"do": "resume", "id": id}));
+    ask(&core, json!({"do": "network", "wifi": false, "only_wifi": true}));
+    assert_eq!(first(&core)["state"], "waiting");
+    drop(core);
+    let core = phone.open();
+    assert_eq!(first(&core)["state"], "finding");
+
+    let found = json!({"do": "found", "id": id, "name": "One.exe", "size": 5, "info": {"from": "Site"},
+        "parts": [{"url": web.url("/v"), "ext": "exe", "size": 5}]});
+    ask(&core, found.clone());
+    let job = state(&core, "done");
+    assert_eq!((job["name"].as_str(), job["info"]["from"].as_str()), (Some("One.exe.mp4"), Some("Site")));
+    assert_eq!(hash(&phone.out("One.exe.mp4")), sha256(&pattern(1, 1 << 20)));
+    // A late second answer changes nothing.
+    ask(&core, found);
+    assert_eq!(first(&core)["state"], "done");
+
+    // One that can't be found can be tried again; one paused meanwhile stays so.
+    let id = ask(&core, json!({"do": "add", "kind": "media", "later": true, "source": "https://site/2", "name": "Two.mp4"}));
+    ask(&core, json!({"do": "failed", "id": id, "error": "gone"}));
+    ask(&core, json!({"do": "resume", "id": id}));
+    assert_eq!(first(&core)["state"], "finding");
+    ask(&core, json!({"do": "pause", "id": id}));
+    ask(&core, json!({"do": "found", "id": id, "name": "Two.mp4", "parts": [{"url": web.url("/w"), "ext": "mp4"}]}));
+    assert_eq!(first(&core)["state"], "paused");
+    ask(&core, json!({"do": "resume", "id": id}));
+    state(&core, "done");
+}
+
+/// The links of a video stop working in the middle: the app finds new ones.
+#[test]
+fn links_that_stop_working_are_looked_up_again() {
+    let phone = Phone::new();
+    let (good, web) = (pattern(1, 1 << 20), std::sync::Arc::new(std::sync::Mutex::new("old".to_string())));
+    let works = web.clone();
+    let web = serve(move |r| match r.query() == *works.lock().unwrap() || r.path() == "/video" {
+        true => ranged(r, &good, "\"v1\""),
+        false => Resp::new(403),
+    });
+    let part = |p: &str, ext: &str| json!({"url": web.url(p), "ext": ext, "size": 1 << 20});
+    let core = phone.open();
+    let id = ask(&core, json!({"do": "add", "kind": "media", "again": true, "source": "https://site/v", "name": "clip.mp4",
+        "info": {"lines": 720}, "parts": [part("/video", "mp4"), part("/sound?gone", "m4a")]}));
+    let job = state(&core, "finding");
+    assert_eq!((job["source"].as_str(), job["info"]["lines"].as_u64()), (Some("https://site/v"), Some(720)));
+    ask(&core, json!({"do": "found", "id": id, "name": "other.mp4", "info": {"lines": 720}, "parts": [part("/new?gone", "mp4"), part("/sound?old", "m4a")]}));
+    let job = state(&core, "merging");
+    assert_eq!(job["name"], "clip.mp4");
+    for p in job["parts"].as_array().unwrap() {
+        assert_eq!(hash(Path::new(p.as_str().unwrap())), sha256(&pattern(1, 1 << 20)));
+    }
+    assert!(web.requests().iter().all(|r| r.path() != "/new"), "the finished part was fetched again");
+    ask(&core, json!({"do": "remove", "id": id, "files": true}));
+
+    // Not for ever: then the user is told, and can ask for it.
+    let id = ask(&core, json!({"do": "add", "kind": "media", "again": true, "source": "https://site/w", "name": "w.m4a", "parts": [part("/w?gone", "m4a")]}));
+    for _ in 0..3 {
+        state(&core, "finding");
+        ask(&core, json!({"do": "found", "id": id, "name": "w.m4a", "parts": [part("/w?gone", "m4a")]}));
+    }
+    state(&core, "failed");
+    ask(&core, json!({"do": "resume", "id": id}));
+    assert_eq!(first(&core)["state"], "finding");
+    ask(&core, json!({"do": "found", "id": id, "name": "w.m4a", "parts": [part("/w?old", "m4a")]}));
+    state(&core, "done");
+}
+
 #[test]
 fn removing_from_the_list_keeps_the_file() {
     let (web, phone) = (files(1 << 20), Phone::new());

@@ -51,10 +51,10 @@ def version():
     return _version or _candidates()[0]
 
 
-def look_up(url, cookies="", may_update=False):
+def look_up(url, cookies="", may_update=False, item=None):
     """lookup.look_up(), once more with a newer yt-dlp if the site has changed."""
     global _failed_check
-    answer = _run("look_up", url, cookies)
+    answer = _run("look_up", url, cookies, item)
     # Many failures in a row shouldn't ask PyPI every time.
     if may_update and json.loads(answer).get("outdated") and time.time() - _failed_check > 600:
         _failed_check = time.time()
@@ -63,7 +63,7 @@ def look_up(url, cookies="", may_update=False):
         except Exception:
             return answer
         if newer:
-            return _run("look_up", url, cookies)
+            return _run("look_up", url, cookies, item)
     return answer
 
 

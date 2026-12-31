@@ -23,6 +23,7 @@ class DownloadService : Service() {
     private lateinit var wake: PowerManager.WakeLock
     private lateinit var wifi: WifiManager.WifiLock
     private var worker: Thread? = null
+    private var finder: Thread? = null
     @Volatile private var lastStart = 0
     @Volatile private var stopped = false
 
@@ -53,7 +54,7 @@ class DownloadService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == PAUSE_ALL) {
-            Engine.jobs().filter { it.state == "active" || it.state == "waiting" }.forEach { Engine.ask("pause", "id" to it.id) }
+            Engine.jobs().filter { it.pausable || it.state == "waiting" }.forEach { Engine.ask("pause", "id" to it.id) }
         }
         if (worker == null) worker = thread(name = "downloads") { watch() }
         return START_STICKY
@@ -94,9 +95,30 @@ class DownloadService : Service() {
             // Does nothing if a new download asked for the service meanwhile.
             if (busy.isEmpty() && stopSelfResult(start)) return
             if (busy.isNotEmpty()) notes.notify(NOTE, progress(busy))
+            // One stays ready, so the next starts at once. More would expire.
+            if (finder?.isAlive != true && busy.count { it.state == "active" } <= Settings.atOnce) {
+                busy.filter { it.queued }.minByOrNull { it.id }?.let { next ->
+                    finder = thread(name = "finder") {
+                        Downloads.finding = next.id
+                        find(next)
+                        Downloads.finding = null
+                    }
+                }
+            }
             busy.firstOrNull { it.state == "merging" }?.let(::join)
             Thread.sleep(1000)
         }
+    }
+
+    private fun find(job: Job) {
+        var why = ""
+        // Sites sometimes refuse one of many questions, and the internet may come back.
+        for (pause in listOf(0L, 5_000L, 20_000L)) {
+            Thread.sleep(pause)
+            if (stopped || Engine.jobs().none { it.id == job.id && it.queued }) return
+            why = runCatching { Downloads.find(job) }.exceptionOrNull()?.let { it.message ?: "It couldn't be found." } ?: return
+        }
+        runCatching { Engine.ask("failed", "id" to job.id, "error" to why) }
     }
 
     private fun join(job: Job) {

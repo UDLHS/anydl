@@ -58,7 +58,7 @@ object Downloads {
 
     /** Pause, resume, start now or try again: whatever fits its state. */
     fun toggle(context: Context, job: Job) =
-        change(context) { Engine.ask(if (job.state == "active") "pause" else "resume", "id" to job.id) }
+        change(context) { Engine.ask(if (job.pausable) "pause" else "resume", "id" to job.id) }
 
     /**
      * Gone from the list at once, and for good when Undo is no longer offered.
@@ -67,7 +67,7 @@ object Downloads {
     fun remove(context: Context, jobs: List<Job>, files: Boolean) {
         val app = context.applicationContext
         val ids = jobs.map { it.id }.toSet()
-        val ran = jobs.filter { it.state == "active" || it.state == "waiting" }
+        val ran = jobs.filter { it.pausable || it.state == "waiting" }
         leaving = leaving + ids
         for (job in ran) runCatching { Engine.ask("pause", "id" to job.id) }
         val end = scope.launch {
@@ -98,13 +98,16 @@ object Downloads {
 
     /**
      * Starts a download. [picked]: the choice of a video, or the numbers of
-     * the pictures or torrent files. [wifi]: see `Job.wifi` in the engine.
+     * the pictures, torrent files or videos of a playlist. [wifi]: see
+     * `Job.wifi` in the engine.
      */
     fun start(context: Context, found: Found, picked: Set<Int>, wifi: Boolean?) {
         val app = context.applicationContext
+        if (found is Found.Many) return startAll(app, found.items.filterIndexed { i, _ -> i in picked }, found.site, wifi)
         var from = ""
         var thumb = ""
         var length = 0
+        val info = JSONObject()
         val values = mutableListOf<Pair<String, Any?>>("source" to found.source, "wifi" to wifi)
         when (found) {
             is Found.Video -> {
@@ -114,13 +117,15 @@ object Downloads {
                 from = "${found.site}, ${choice.label.lowercase()}"
                 thumb = found.thumb
                 length = found.length
-                values += listOf("kind" to "media", "name" to "${found.name}.${choice.ext}", "size" to choice.size, "parts" to choice.parts)
+                values += listOf("kind" to "media", "name" to "${found.name}.${choice.ext}", "size" to choice.size, "parts" to choice.parts, "again" to found.again)
+                info.put("lines", choice.lines).put("title", found.name)
             }
             is Found.Photos -> {
                 from = "${found.site}, ${count(picked.size, "picture")}"
                 thumb = found.thumb
                 values += listOf("kind" to "photos", "name" to found.name, "parts" to JSONArray(picked.sorted().map { found.parts[it] }))
             }
+            is Found.Many -> return
             is Found.Torrent -> {
                 from = "Torrent"
                 val files = found.files.filter { it.index in picked }
@@ -132,17 +137,50 @@ object Downloads {
                 values += listOf("kind" to "file", "name" to found.name, "size" to found.size)
             }
         }
-        values += "info" to JSONObject().put("from", from).put("length", length)
+        values += "info" to info.put("from", from).put("length", length)
         change(app) {
             val id = (Engine.ask("add", *values.toTypedArray()) as Number).toLong()
             if (thumb.isNotEmpty()) scope.launch { Pictures.keep(id, thumb) }
         }
     }
+
+    /** Every video becomes a download of its own, in the usual quality. */
+    private fun startAll(app: Context, videos: List<Found.Many.Item>, site: String, wifi: Boolean?) {
+        val lines = Settings.quality
+        val ext = if (lines < 0) "m4a" else "mp4"
+        scope.launch {
+            val ids = withContext(Dispatchers.IO) {
+                runCatching {
+                    videos.map {
+                        val info = JSONObject().put("from", site).put("length", it.length).put("lines", lines).put("title", it.name).put("item", it.item)
+                        val id = Engine.ask("add", "kind" to "media", "later" to true, "source" to it.source, "name" to "${it.name}.$ext", "wifi" to wifi, "info" to info)
+                        (id as Number).toLong()
+                    }
+                }
+            }.onFailure { say(plain(it.message.orEmpty())) }.getOrDefault(emptyList())
+            change(app) {}
+            for ((id, video) in ids.zip(videos)) if (video.thumb.isNotEmpty()) Pictures.keep(id, video.thumb)
+        }
+    }
+
+    /** The video of a playlist that is being looked up now. */
+    var finding by mutableStateOf<Long?>(null)
+
+    /** Looks up a video of a playlist, so that the engine can start it. Takes seconds. */
+    fun find(job: Job) {
+        val found = Engine.page(job.source, job.item) as? Found.Video ?: throw IllegalStateException("There is no video in this post.")
+        val choice = found.choices[usual(found.choices, job.lines)]
+        Engine.ask(
+            "found", "id" to job.id, "name" to "${job.title}.${choice.ext}", "size" to choice.size, "parts" to choice.parts,
+            "info" to JSONObject().put("from", "${found.site}, ${choice.label.lowercase()}").put("length", found.length)
+                // For when it has to be looked up again.
+                .put("lines", job.lines).put("title", job.title).put("item", job.item),
+        )
+    }
 }
 
 /** The usual quality, or the best one below it. */
-fun usual(choices: List<Found.Choice>): Int {
-    val lines = Settings.quality
+fun usual(choices: List<Found.Choice>, lines: Int = Settings.quality): Int {
     val fits = choices.indexOfFirst { if (lines < 0) it.lines < 0 else it.lines in 0..lines }
     // All of them are bigger: the smallest that is still a video.
     return if (fits >= 0) fits else choices.indexOfLast { it.lines >= 0 }.coerceAtLeast(0)

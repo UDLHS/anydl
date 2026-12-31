@@ -75,7 +75,7 @@ impl Meta {
         let strong_etag = info.validator().is_some_and(|v| v.starts_with('"'));
         if self.total != total
             || total == 0
-            || self.origin.as_deref().unwrap_or(&self.url) != info.origin.as_str()
+            || !(self.origin.as_deref().unwrap_or(&self.url) == info.origin.as_str() || same_video(&self.url, &info.final_url))
             || !same_resource(&self.url, &info.final_url, strong_etag)
             || !info.ranges
             || info.validator().is_none()
@@ -124,7 +124,7 @@ const SIGNATURE_PARAMS: [&str; 39] = [
 /// Last-Modified alone is not trusted for this (one-second resolution, and
 /// unrelated objects often share it).
 pub fn same_resource(saved: &str, now: &url::Url, strong_etag: bool) -> bool {
-    if saved == now.as_str() {
+    if saved == now.as_str() || same_video(saved, now) {
         return true;
     }
     let Ok(saved) = url::Url::parse(saved) else { return false };
@@ -145,10 +145,45 @@ pub fn same_resource(saved: &str, now: &url::Url, strong_etag: bool) -> bool {
         && unsigned(&saved) == unsigned(now)
 }
 
+/// Are these two YouTube links the same stream? YouTube moves a video between
+/// its servers, also in the middle of a download, and gives new links that
+/// share little. What they do name is the format (`itag`), the moment this
+/// version was made (`lmt`, in microseconds), its size and its length.
+pub fn same_video(saved: &str, now: &url::Url) -> bool {
+    let what = |u: &url::Url| {
+        let ours = u.scheme() == "https" && u.port().is_none() && u.path() == "/videoplayback";
+        if !ours || !u.host_str()?.to_ascii_lowercase().ends_with(".googlevideo.com") {
+            return None;
+        }
+        let one = |name: &str| {
+            let mut all = u.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+            all.next().filter(|v| !v.is_empty() && all.next().is_none())
+        };
+        Some([one("itag")?, one("lmt")?, one("clen")?, one("dur")?, one("mime")?])
+    };
+    let now = what(now);
+    now.is_some() && url::Url::parse(saved).ok().and_then(|u| what(&u)) == now
+}
+
 #[cfg(test)]
 mod tests {
-    use super::same_resource;
+    use super::{same_resource, same_video};
     use url::Url;
+
+    #[test]
+    fn a_youtube_video_is_the_same_on_another_server() {
+        let link = |host: &str, rest: &str| format!("https://{host}/videoplayback?expire=1&id=o-A&itag=133&clen=433081&dur=18.933&lmt=1767107069601671&mime=video%2Fmp4{rest}");
+        let old = link("rr2---sn-a.googlevideo.com", "&sig=x");
+        let same = |u: &str| same_video(&old, &Url::parse(u).unwrap());
+        assert!(same(&link("rr5---sn-b.googlevideo.com", "&sig=y&redirect_counter=1&cms_redirect=yes")));
+        assert!(same(&old.replace("id=o-A", "id=o-B")));
+        assert!(same_resource(&old, &Url::parse(&link("rr5---sn-b.googlevideo.com", "")).unwrap(), false));
+        for (a, b) in [("itag=133", "itag=134"), ("lmt=17", "lmt=18"), ("clen=4", "clen=5"), ("mp4", "webm"), ("&dur=18.933", ""),
+                       ("https:", "http:"), (".googlevideo.com", ".googlevideo.com.evil.example"), ("sn-a.googlevideo", "sn-agooglevideo"), (".com/", ".com:8443/"),
+                       ("/videoplayback", "/other"), ("sig=x", "itag=133")] {
+            assert!(!same(&old.replacen(a, b, 1)), "{a} -> {b}");
+        }
+    }
 
     #[test]
     fn only_signatures_may_differ() {

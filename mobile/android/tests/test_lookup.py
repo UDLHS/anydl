@@ -24,12 +24,29 @@ def offered(*formats, **info):
 
 
 class Lookup(unittest.TestCase):
-    def test_a_mix_is_its_first_video(self):
+    def test_every_link_to_a_mix_opens_the_public_one(self):
         site = "https://www.youtube.com/"
-        for kind in ("RD", "RDMM", "RDAMVM"):
-            self.assertEqual(lookup._playable(f"{site}playlist?list={kind}abc_DEF-123&si=x"), f"{site}watch?v=abc_DEF-123")
-        for other in ("playlist?list=PL1", "playlist?list=RDCLAK5uy_abc_DEF-123", "watch?v=abc_DEF-123&list=RDabc_DEF-123"):
-            self.assertEqual(lookup._playable(site + other), site + other)
+        for link in (f"{site}playlist?list=RDabc_DEF-123&si=x", f"{site}playlist?list=RDMMabc_DEF-123", f"{site}playlist?list=RDAMVMabc_DEF-123",
+                     f"{site}watch?v=abc_DEF-123&list=RDMM&start_radio=1", "https://youtu.be/abc_DEF-123?list=RDEMxyz"):
+            self.assertEqual(lookup._mix(link), f"{site}watch?v=abc_DEF-123&list=RDabc_DEF-123", link)
+        for other in (f"{site}playlist?list=PL1", f"{site}playlist?list=RDCLAK5uy_abc_DEF-123", f"{site}watch?v=abc_DEF-123",
+                      f"{site}playlist?list=RDEMxyz", "https://notyoutube.com/playlist?list=RDabc_DEF-123"):
+            self.assertIsNone(lookup._mix(other), other)
+
+    def test_a_list(self):
+        def video(n, **more):
+            return {"_type": "url", "url": f"https://a.example/{n}", "ie_key": "X", "title": f" Video\n{n} ", "duration": 61.5, **more}
+
+        both = [{"title": "Part", "formats": [form("https", AVC, AAC, 360)]} for _ in range(2)]
+        # A channel: videos, one of them live, and shorts, one of them again.
+        info = {"title": "Me", "extractor": "youtube:tab", "webpage_url": "https://a.example/me", "entries": [
+            {"entries": [video(1), video(2, live_status="is_live"), None]}, {"entries": [video(3, title=None), video(1)]}, *both]}
+        got = lookup._list(info, lookup._entries(info), "https://a.example")
+        json.dumps(got)
+        self.assertEqual((got["name"], got["site"], got["more"]), ("Me", "YouTube", False))
+        self.assertEqual([(i["name"], i["source"], i["item"], i["length"]) for i in got["items"]], [
+            ("Video 1", "https://a.example/1", None, 61), ("", "https://a.example/3", None, 61),
+            ("Part", "https://a.example/me", 2, 0), ("Part", "https://a.example/me", 3, 0)])
 
     def test_hls(self):
         got = offered(form("m3u8_native", AVC, AAC, 480, tbr=800), form("m3u8_native", AVC, AAC, 720))

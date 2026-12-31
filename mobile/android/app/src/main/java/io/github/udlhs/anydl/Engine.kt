@@ -57,15 +57,15 @@ object Engine {
 
     private val LINK = Regex("https?://\\S+")
 
-    private fun page(link: String): Found {
-        return read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed).toString())
-    }
+    /** [item]: one of the videos on that page. Takes seconds. */
+    fun page(link: String, item: Int? = null): Found =
+        read(link, Updates.python.callAttr("look_up", link, Sites.text, Updates.allowed, item).toString(), again = true)
 
     /** The best of what [link] played in a web view called [title]. Takes seconds. */
     fun played(link: String, played: Played, title: String, agent: String): Found =
         read(link, Updates.python.callAttr("look_up_played", played.json(), link, title, agent, played.cookies()).toString())
 
-    private fun read(link: String, answer: String): Found {
+    private fun read(link: String, answer: String, again: Boolean = false): Found {
         val found = JSONObject(answer)
         if (found.has("error")) {
             val hidden = found.optBoolean("sign_in")
@@ -77,16 +77,28 @@ object Engine {
         }
         Updates.daily()
         val thumb = if (found.isNull("thumb")) "" else found.getString("thumb")
-        return if (found.getString("kind") == "photos") {
-            Found.Photos(found.getString("name"), found.getString("source"), found.getString("site"), thumb, found.getJSONArray("parts"))
-        } else {
-            Found.Video(
+        return when (found.getString("kind")) {
+            "photos" -> Found.Photos(found.getString("name"), found.getString("source"), found.getString("site"), thumb, found.getJSONArray("parts"))
+            "list" -> Found.Many(
+                found.getString("name"), found.getString("source"), found.getString("site"), thumb,
+                found.getJSONArray("items").map { i ->
+                    getJSONObject(i).let {
+                        Found.Many.Item(
+                            it.getString("name").ifEmpty { "Video ${i + 1}" }, it.getString("source"),
+                            if (it.isNull("item")) null else it.getInt("item"), it.getInt("length"), it.getString("thumb"),
+                        )
+                    }
+                },
+                found.getBoolean("more"),
+            )
+            else -> Found.Video(
                 found.getString("name"), found.getString("source"), found.getString("site"), found.getInt("length"), thumb,
                 found.getJSONArray("options").map { i ->
                     getJSONObject(i).let {
                         Found.Choice(it.getString("label"), it.getInt("lines"), it.getString("ext"), it.getLong("size"), it.getJSONArray("parts"))
                     }
                 },
+                again,
             )
         }
     }

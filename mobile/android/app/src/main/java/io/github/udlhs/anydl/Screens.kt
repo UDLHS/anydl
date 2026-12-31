@@ -78,7 +78,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Calendar
 
 fun toggleName(job: Job) = when (job.state) {
-    "active" -> "Pause"
+    "active", "finding" -> "Pause"
     "waiting" -> "Use mobile data now"
     "failed" -> "Try again"
     else -> "Resume"
@@ -124,7 +124,7 @@ fun Numbers(job: Job) {
                 } else if (job.size > 0) {
                     withStyle(SpanStyle(c.text, fontWeight = FontWeight.Bold)) { append("${job.percent}%") }
                     append(" $sizes")
-                } else {
+                } else if (!job.queued) {
                     append(bytes(job.done))
                 }
             },
@@ -134,6 +134,7 @@ fun Numbers(job: Job) {
             "waiting" -> Text("Waiting for Wi-Fi", color = c.warn, style = Look.small)
             "paused" -> Text("Paused", color = c.warn, style = Look.small)
             "merging" -> Note("Joining picture and sound")
+            "finding" -> Note(if (job.id == Downloads.finding) "Finding it" else "Waiting for its turn")
             else -> Note(
                 if (job.speed <= 0) job.stage.ifEmpty { "Starting" }
                 else listOfNotNull("${bytes(job.speed)}/s", left(job)).joinToString(", "),
@@ -163,7 +164,7 @@ private fun Running(job: Job, open: () -> Unit) {
             }
             if (job.state != "merging") {
                 val icon = when (job.state) {
-                    "active" -> Icons.pause
+                    "active", "finding" -> Icons.pause
                     "failed" -> Icons.retry
                     else -> Icons.play
                 }
